@@ -1224,12 +1224,8 @@ fn render_milli(milli: i64) -> String {
     }
     let chars = digits.chars();
     let mut end: i64 = chars.len() as i64;
-    while end > 1 {
-        if chars[(end - 1) as usize] == '0' {
-            end = end - 1;
-        } else {
-            break;
-        }
+    while end > 1 && chars[(end - 1) as usize] == '0' {
+        end = end - 1;
     }
     format!("{}{}.{}", sign, whole, slice_text(digits, 0, end))
 }
@@ -1384,13 +1380,8 @@ fn skip_ws(text: String, start: i64) -> i64 {
     let chars = text.chars();
     let limit: i64 = chars.len() as i64;
     let mut index = start;
-    while index < limit {
-        let ch = chars[index as usize];
-        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
-            index = index + 1;
-        } else {
-            break;
-        }
+    while index < limit && (chars[index as usize] == ' ' || chars[index as usize] == '\t' || chars[index as usize] == '\n' || chars[index as usize] == '\r') {
+        index = index + 1;
     }
     index
 }
@@ -1533,9 +1524,10 @@ fn llm_parse_tool_call(item: Json, index: i64) -> ToolCall {
 
 fn llm_extract_tool_calls(doc: Json) -> Vec<ToolCall> {
     let mut calls: Vec<ToolCall> = Vec::new();
+    let empty_choices: Vec<Json> = Vec::new();
     let choices = match json_text::get(doc, "choices".to_string()) {
         Some(Json::Array(items)) => items,
-        _ => Vec::new(),
+        _ => empty_choices,
     };
     if choices.is_empty() {
         return calls;
@@ -1544,9 +1536,10 @@ fn llm_extract_tool_calls(doc: Json) -> Vec<ToolCall> {
         Some(value) => value,
         None => Json::Null,
     };
+    let empty_items: Vec<Json> = Vec::new();
     let items = match json_text::get(message, "tool_calls".to_string()) {
         Some(Json::Array(values)) => values,
-        _ => Vec::new(),
+        _ => empty_items,
     };
     let mut index: i64 = 0;
     for item in items {
@@ -1568,7 +1561,6 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
                 .clone()
         );
     }
-    let doc = checked.unwrap();
     let failure = find_field(body.clone(), "error".to_string());
     let has_error = match failure.clone() {
         Some(value) => value != "null".to_string(),
@@ -1586,7 +1578,7 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
             other => other,
         });
     }
-    let tool_calls = llm_extract_tool_calls(doc);
+    let tool_calls = llm_extract_tool_calls(checked.unwrap());
     let content = find_field(body.clone(), "content".to_string());
     if content.is_none() && tool_calls.is_empty() {
         return Err(match llm_err_malformed("response carries no content".to_string()) {
@@ -1773,17 +1765,15 @@ fn llm_check_response_size(config: LlmConfig, body: String) -> Result<String, Ll
 // Exponential backoff delay for a retry number (1 = first retry). A Retry-After
 // hint, when present, wins over the exponential value. Both are capped.
 pub fn retry_delay_ms(retry_number: i64, retry_after_ms: Option<i64>, base_ms: i64) -> i64 {
-    match retry_after_ms {
-        Some(hint) => {
-            if hint < 0 {
-                return 0;
-            }
-            if hint > MAX_RETRY_DELAY_MS {
-                return MAX_RETRY_DELAY_MS;
-            }
-            return hint;
+    if retry_after_ms.is_some() {
+        let hint = retry_after_ms.unwrap();
+        if hint < 0 {
+            return 0;
         }
-        None => {}
+        if hint > MAX_RETRY_DELAY_MS {
+            return MAX_RETRY_DELAY_MS;
+        }
+        return hint;
     }
     let mut base = base_ms;
     if base < 0 {
@@ -1806,7 +1796,7 @@ pub fn retry_delay_ms(retry_number: i64, retry_after_ms: Option<i64>, base_ms: i
 }
 
 fn validate_config(config: LlmConfig) -> Result<LlmConfig, LlmError> {
-    let _checked = validate_options(config.options())?;
+    validate_options(config.options())?;
     if config.connect_timeout() <= 0 {
         return Err(llm_err_invalid(
             "the connect timeout must be positive".to_string(),
@@ -1830,19 +1820,22 @@ fn validate_config(config: LlmConfig) -> Result<LlmConfig, LlmError> {
         if tool_name.is_empty() {
             return Err(llm_err_invalid("a tool needs a name".to_string()));
         }
-        match json_text::parse(tool.parameters_schema()) {
-            Ok(Json::Object(_)) => {}
-            Ok(_) => {
+        let parsed_result = json_text::parse(tool.parameters_schema());
+        if parsed_result.is_err() {
+            let reason = parsed_result.unwrap_err();
+            return Err(llm_err_invalid(format!(
+                "tool {} parameters schema is invalid: {}",
+                tool_name,
+                reason
+            )));
+        }
+        let parsed = parsed_result.unwrap();
+        match parsed {
+            Json::Object(_) => {}
+            _ => {
                 return Err(llm_err_invalid(format!(
                     "tool {} parameters must be a JSON object",
                     tool_name
-                )));
-            }
-            Err(reason) => {
-                return Err(llm_err_invalid(format!(
-                    "tool {} parameters schema is invalid: {}",
-                    tool_name,
-                    reason
                 )));
             }
         }
@@ -1860,6 +1853,7 @@ fn llm_send_body_with_retries(
 ) -> Result<String, LlmError> {
     let total = if config.retries() < 0 { 1 } else { config.retries() + 1 };
     let mut attempt = 0;
+    attempt = attempt;
     while attempt < total {
         let sent = transport.clone()(body.clone());
         match sent {
@@ -2075,6 +2069,7 @@ fn llm_send_http_with_retries(
     let prepared = validated.unwrap();
     let total = if config.retries() < 0 { 1 } else { config.retries() + 1 };
     let mut attempt = 0;
+    attempt = attempt;
     while attempt < total {
         let sent = transport.clone()(prepared.clone());
         if sent.is_err() {
@@ -2220,7 +2215,7 @@ fn llm_chunk_from_payload(payload: String) -> Result<Option<LlmStreamChunk>, Llm
         }
         None => "".to_string(),
     };
-    let finish_reason = match finish {
+    let finish_reason: Option<String> = match finish {
         Some(value) => {
             if value == "null".to_string() {
                 None
@@ -2419,11 +2414,11 @@ impl SseParser {
 pub fn parse_stream_response(body: String) -> Result<Vec<LlmStreamChunk>, LlmError> {
     let mut parser = SseParser::new();
     let mut chunks: Vec<LlmStreamChunk> = Vec::new();
-    let first = parser.feed(body).map_err(|_| llm_err_streaming("feed failed".to_string()))?;
+    let first = parser.feed(body)?;
     for chunk in first {
         chunks.push(chunk);
     }
-    let rest = parser.finish().map_err(|_| llm_err_streaming("finish failed".to_string()))?;
+    let rest = parser.finish()?;
     for chunk in rest {
         chunks.push(chunk);
     }
@@ -2747,26 +2742,29 @@ pub trait LlmProvider {
 }
 
 fn llm_parse_model_ids(doc: Json) -> Result<Vec<String>, LlmError> {
-    let mut ids: Vec<String> = Vec::new();
-    match json_text::get(doc.clone(), "data".to_string()) {
-        Some(Json::Array(items)) => {
-            for item in items {
-                match json_text::get(item, "id".to_string()) {
-                    Some(Json::Text(value)) => {
-                        ids.push(value);
-                    }
-                    _ => {}
-                }
-            }
-            Ok(ids)
+    let items = match json_text::get(doc.clone(), "data".to_string()) {
+        Some(Json::Array(values)) => values,
+        Some(_) => {
+            return Err(llm_err_malformed(
+                "the models reply has no data array".to_string(),
+            ));
         }
-        Some(_) => Err(llm_err_malformed(
-            "the models reply has no data array".to_string(),
-        )),
-        None => Err(llm_err_malformed(
-            "the models reply carries no data".to_string(),
-        )),
+        None => {
+            return Err(llm_err_malformed(
+                "the models reply carries no data".to_string(),
+            ));
+        }
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for item in items {
+        match json_text::get(item, "id".to_string()) {
+            Some(Json::Text(value)) => {
+                ids.push(value);
+            }
+            _ => {}
+        }
     }
+    Ok(ids)
 }
 
 pub fn list_models_via_http(
@@ -3111,7 +3109,7 @@ impl LlmProvider for MockProvider {
             return Err(llm_err_invalid("no messages to send".to_string()));
         }
         let merged = apply_default_options(config, self.defaults.clone());
-        let _checked = validate_config(merged.clone())?;
+        validate_config(merged.clone())?;
         match self.failure_kind_text.clone() {
             Some(_) => return Err(self.make_error()),
             None => {}
@@ -3142,7 +3140,7 @@ impl LlmProvider for MockProvider {
             return Err(llm_err_invalid("no messages to send".to_string()));
         }
         let merged = apply_default_options(config, self.defaults.clone());
-        let _checked = validate_config(merged.clone())?;
+        validate_config(merged.clone())?;
         match self.failure_kind_text.clone() {
             Some(_) => return Err(self.make_error()),
             None => {}
@@ -3190,7 +3188,7 @@ impl LlmProvider for MockProvider {
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<Vec<String>, LlmError> {
         let merged = apply_default_options(config, self.defaults.clone());
-        let _checked = validate_config(merged)?;
+        validate_config(merged)?;
         match self.failure_kind_text.clone() {
             Some(_) => return Err(self.make_error()),
             None => {}

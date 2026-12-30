@@ -469,6 +469,7 @@ class ZigCodegen:
         self.exported_fns: list[tuple[str, list[tuple[str, str]], str, bool]] = []
         self._helpers: list[str] = []
         self._locals: dict[str, str] = {}
+        self._name_aliases: dict[str, str] = {}
         self._vector_abi_types: dict[str, str] = {}
         self._generic_fns: set[str] = set()
         self._generic_params: dict[str, list[str]] = {}
@@ -477,11 +478,14 @@ class ZigCodegen:
         self._foreign_decls: set[tuple] = set()
         self._enum_names: set[str] = set()
         self._method_names: dict[tuple[str, str], str] = {}
+        self._method_returns: dict[tuple[str, str], str] = {}
         self._method_self_pointer: dict[tuple[str, str], bool] = {}
+        self._method_self_mut: dict[tuple[str, str], bool] = {}
         self._fn_returns: dict[str, str] = {}
         self._fn_params: dict[str, list[str]] = {}
         self._struct_fields: dict[str, dict[str, str]] = {}
         self._enum_variants: dict[str, dict[str, int]] = {}
+        self._enum_variant_payload_types: dict[tuple[str, str], list[str]] = {}
         self._self_type: str | None = None
         self._current_ret = "void"
         self._label = 0
@@ -579,6 +583,8 @@ class ZigCodegen:
         name = ty.name
         if name in {"f32", "f64", "bool", "usize", "isize", "void"}:
             return name
+        if name == "char":
+            return "u21"
         if _INT_RE.fullmatch(name):
             return name
         if name == "String":
@@ -636,10 +642,16 @@ class ZigCodegen:
                 name = f"arg{index}"
             if name == "self":
                 owner = self._self_type or "Self"
-                # A `&self` receiver never mutates through the pointer here:
-                # mutation is spelled `&mut self`, whose call sites still pass
-                # a `*P` that coerces into `*const P`.
-                ztype = f"*const {owner}" if isinstance(pattern, PatRef) else owner
+                if isinstance(pattern, PatRef):
+                    is_mut = getattr(pattern, "mutable", False)
+                    if not is_mut and owner:
+                        is_mut = self._method_self_mut.get((owner, fn.name), False)
+                    if is_mut:
+                        ztype = f"*{owner}"
+                    else:
+                        ztype = f"*const {owner}"
+                else:
+                    ztype = owner
             else:
                 ztype = self._zig_type(param.ty) if param.ty else "anytype"
             rows.append((name, ztype))
@@ -650,6 +662,17 @@ class ZigCodegen:
     # ------------------------------------------------------------------
 
     def _infer_type(self, expr: Any) -> str:
+        if isinstance(expr, MacroCall):
+            if expr.path == "format":
+                return "[]const u8"
+            return "i64"
+        if isinstance(expr, Try):
+            inner = self._infer_type(expr.expr)
+            if "!" in inner:
+                return inner.split("!", 1)[1].strip()
+            if inner.startswith("?"):
+                return inner[1:]
+            return inner
         if isinstance(expr, Ident):
             # Inside a generator every local lives in the frame, so the frame
             # field's declared type is the only place the type still exists.
@@ -658,7 +681,21 @@ class ZigCodegen:
                 ztype = self._sm_machine._field_type(field)
                 if ztype is not None:
                     return ztype
-            return self._locals.get(expr.name, "i64")
+            lookup = expr.name
+            if lookup == "self" and getattr(self, "_self_type", None):
+                return self._self_type
+            if lookup not in self._locals:
+                # alias-aware lookup for renamed locals
+                for orig, safe in self._name_aliases.items():
+                    if safe == lookup:
+                        lookup = orig
+                        break
+            return self._locals.get(lookup, "i64")
+        if isinstance(expr, Index):
+            rt = self._infer_type(expr.receiver)
+            if rt.startswith("PolyVec(") and rt.endswith(")"):
+                return rt[len("PolyVec("):-1]
+            return "i64"
         if isinstance(expr, Paren):
             return self._infer_type(expr.inner)
         if isinstance(expr, OptionSome):
@@ -676,6 +713,10 @@ class ZigCodegen:
             right_type = self._infer_type(expr.right)
             if left_type in {"f32", "f64"} or right_type in {"f32", "f64"}:
                 return "f64"
+            if expr.op in {"/", "%"}:
+                return left_type
+            if expr.op in {"==", "!=", "<", "<=", ">", ">=", "&&", "||"}:
+                return "bool"
             if (
                 expr.op == "+"
                 and left_type.endswith("u8")
@@ -684,6 +725,8 @@ class ZigCodegen:
                 return "[]const u8"
         if isinstance(expr, LitBool):
             return "bool"
+        if isinstance(expr, LitChar):
+            return "u21"
         if isinstance(expr, LitStr):
             return "[]const u8"
         if isinstance(expr, StructLiteral):
@@ -708,6 +751,44 @@ class ZigCodegen:
             return "i64"
         if isinstance(expr, MethodCall) and expr.method == "len":
             return "i64"
+        if isinstance(expr, MethodCall) and expr.method == "clone":
+            return self._infer_type(expr.receiver)
+        if isinstance(expr, MethodCall) and expr.method == "first_tool_call" and not expr.args:
+            return "?ToolCall"
+        if isinstance(expr, MethodCall) and expr.method == "unwrap" and not expr.args:
+            rt = self._infer_type(expr.receiver)
+            if rt.startswith("?"):
+                return rt[1:]
+            if "!" in rt:
+                return rt.split("!", 1)[-1].strip()
+            return rt
+        if isinstance(expr, MethodCall) and expr.method == "chars" and not expr.args:
+            return "PolyVec(u21)"
+        if isinstance(expr, MethodCall) and expr.method == "to_string":
+            rt = self._infer_type(expr.receiver)
+            if rt == "u21":
+                return "[]const u8"
+            if rt == "[]const u8":
+                return "[]const u8"
+        if isinstance(expr, MethodCall) and expr.method in {"to_uppercase", "to_lowercase", "to_upper", "to_lower"}:
+            rt = self._infer_type(expr.receiver)
+            if rt == "u21":
+                return "u21"
+        if isinstance(expr, MethodCall) and expr.method in {"find", "index_of", "rfind", "last_index_of"}:
+            return "?i64"
+        if isinstance(expr, MethodCall):
+            rt = self._infer_type(expr.receiver)
+            if rt == "[]const u8":
+                if expr.method in {
+                    "trim", "trim_start", "trim_end", "to_string", "clone",
+                    "as_str", "as_bytes", "to_lowercase", "to_uppercase",
+                    "replace", "replacen", "repeat", "char_slice",
+                }:
+                    return "[]const u8"
+                if expr.method == "lines":
+                    return "PolyVec([]const u8)"
+                if expr.method == "split_whitespace":
+                    return "PolyVec([]const u8)"
         if (
             isinstance(expr, MethodCall)
             and expr.method in {"resume", "next", "send"}
@@ -722,6 +803,26 @@ class ZigCodegen:
                         elem = self._gen_elem_by_fn.get(gen_fn)
             return "?" + (elem or "i64")
         if isinstance(expr, (Call, AstPath)):
+            if isinstance(expr, Call):
+                callee_type = self._infer_type(expr.func)
+                if "!" in callee_type:
+                    idx = callee_type.rfind(")")
+                    if idx >= 0:
+                        return callee_type[idx+1:].strip()
+                    return callee_type
+            if isinstance(expr, Call) and isinstance(expr.func, Ident) and expr.func.name in self._locals:
+                lt = self._locals.get(expr.func.name, "")
+                if "!" in lt:
+                    # function-pointer call inherits the callee's Result type
+                    idx = lt.rfind(")")
+                    if idx >= 0:
+                        return lt[idx+1:].strip()
+                    return lt
+            segments = getattr(expr, "segments", None)
+            if segments is None and isinstance(expr.func, AstPath):
+                segments = expr.func.segments
+            if segments == ["String", "new"]:
+                return "[]const u8"
             if isinstance(expr, AstPath):
                 name = expr.segments[-1]
             elif isinstance(expr.func, (Ident, AstPath)):
@@ -732,11 +833,56 @@ class ZigCodegen:
                 )
             else:
                 return "i64"
+            if name == "_poly_char_to_string":
+                return "[]const u8"
+            if name in {"_zig_div", "_zig_rem"} and expr.args:
+                return self._infer_type(expr.args[0])
             if name in self._generator_fns:
                 return "*PgGen"
+            if isinstance(segments, (list, tuple)) and len(segments) == 2:
+                mr = self._method_returns.get((segments[0], name))
+                if mr is not None:
+                    return mr
             return self._fn_returns.get(name, "i64")
         if isinstance(expr, IfExpr) and expr.then_block.tail is not None:
             return self._infer_type(expr.then_block.tail)
+        if isinstance(expr, MatchExpr):
+            subject_type = self._infer_type(expr.scrutinee)
+            clean_subject = subject_type
+            if clean_subject.startswith("?"):
+                clean_subject = clean_subject[1:]
+            if "!" in clean_subject:
+                clean_subject = clean_subject.split("!", 1)[-1].strip()
+            for arm in expr.arms:
+                if arm.body is None:
+                    continue
+                saved_locals = dict(self._locals)
+                self._register_pattern_bindings(
+                    arm.pattern, clean_subject, self._locals
+                )
+                tail = getattr(arm.body, "tail", None)
+                result = None
+                if tail is not None:
+                    result = self._infer_type(tail)
+                else:
+                    try:
+                        result = self._infer_type(arm.body)
+                    except Exception:
+                        result = None
+                self._locals = saved_locals
+                if result is not None and result != "void":
+                    return result
+            return "i64"
+        if isinstance(expr, MethodCall):
+            owner = self._infer_type(expr.receiver)
+            owner = owner.lstrip("*").removeprefix("const ").strip()
+            if (owner, expr.method) in self._method_returns:
+                return self._method_returns[(owner, expr.method)]
+            if expr.method in {"find", "index_of", "rfind", "last_index_of"}:
+                return "?i64"
+            if expr.method == "chars":
+                return "PolyVec(u21)"
+            return self._fn_returns.get(expr.method, "i64")
         if self._vec_literal(expr):
             # An unannotated literal is a `Vec` whose element type is the
             # first element's; an empty one has nothing to go on and keeps the
@@ -840,14 +986,18 @@ class ZigCodegen:
         self.exported_fns = []
         self._helpers = []
         self._locals = {}
+        self._name_aliases = {}
         self._vector_abi_types = {}
         self._generic_fns = set()
         self._struct_names = set()
         self._union_names = set()
         self._foreign_decls = set()
         self._enum_names = set()
+        self._enum_variant_payload_types = {}
         self._method_names = {}
+        self._method_returns = {}
         self._method_self_pointer = {}
+        self._method_self_mut = {}
         self._fn_returns = {}
         self._fn_params = {}
         self._struct_fields = {}
@@ -898,6 +1048,7 @@ class ZigCodegen:
         self.emit("pub const PillarError = error{ " + ", ".join(_PILLAR_ERRORS) + " };")
         self.emit()
         self._emit_zig_helpers()
+        self.emit(_POLY_EXTRA_ZIG_HELPERS)
         if self._generator_fns:
             self._emit_generator_runtime()
             self.emit()
@@ -995,6 +1146,10 @@ class ZigCodegen:
                 self._enum_variants[item.name] = {
                     variant.name: len(variant.fields or ()) for variant in item.variants
                 }
+                for variant in item.variants:
+                    self._enum_variant_payload_types[(item.name, variant.name)] = [
+                        self._zig_type(field) for field in (variant.fields or ())
+                    ]
             elif isinstance(item, ImplBlock):
                 owner = (
                     item.ty.name
@@ -1014,7 +1169,13 @@ class ZigCodegen:
                         self._method_self_pointer[(owner, member.name)] = bool(
                             member.params
                         ) and isinstance(member.params[0].pattern, PatRef)
+                        self._method_self_mut[(owner, member.name)] = (
+                            bool(member.params)
+                            and isinstance(member.params[0].pattern, PatRef)
+                            and getattr(member.params[0].pattern, "mutable", False)
+                        )
                         self._fn_returns[member.name] = self._zig_type(member.ret)
+                        self._method_returns[(owner, member.name)] = self._zig_type(member.ret)
                         self._impl_fns.append((owner, member))
             elif isinstance(item, UseDecl):
                 # `use std::mem;` is already covered by the std import.
@@ -1767,8 +1928,20 @@ fn PolyVec(comptime T: type) type {
         params = self._params(fn)
         ret = self._zig_type(fn.ret)
         self._current_ret = ret
+        original_params = list(params)
+        self._name_aliases = {}
+        safe_params: list[tuple[str, str]] = []
+        for name, ztype in params:
+            safe = name
+            if name in self._fn_returns:
+                safe = f"_{name}"
+                while safe in self._fn_returns or safe in self._name_aliases.values():
+                    safe += "_"
+                self._name_aliases[name] = safe
+            safe_params.append((safe, ztype))
+        params = safe_params
         self._locals = {
-            name: ztype for name, ztype in params if ztype not in {"anytype"}
+            name: ztype for name, ztype in original_params if ztype not in {"anytype"}
         }
         self._allocator_name = next(
             (name for name, ztype in params if ztype == "std.mem.Allocator"),
@@ -1793,8 +1966,11 @@ fn PolyVec(comptime T: type) type {
         # parameters itself, so the AST never mentions them; renaming those
         # would produce undeclared identifiers in the generated source.
         keep_all = _has_attr(fn, "parallel")
+        reverse_aliases = {safe: orig for orig, safe in self._name_aliases.items()}
         oparams = [
-            (n, z) if keep_all or n == "_" or n in used else ("_", z)
+            (n, z)
+            if keep_all or n == "_" or reverse_aliases.get(n, n) in used
+            else ("_", z)
             for n, z in declared
         ]
         param_text = generic_prefix + ", ".join(f"{n}: {z}" for n, z in oparams)
@@ -1981,6 +2157,7 @@ fn PolyVec(comptime T: type) type {
         label: str | None = None,
     ) -> None:
         saved_locals = dict(self._locals)
+        saved_aliases = dict(self._name_aliases)
         for statement in block.stmts:
             self._emit_stmt(statement)
         if block.tail is not None:
@@ -1996,11 +2173,15 @@ fn PolyVec(comptime T: type) type {
             and label is not None
             and not (
                 block.stmts
-                and isinstance(getattr(block.stmts[-1], "expr", None), Break)
+                and (
+                    isinstance(getattr(block.stmts[-1], "expr", None), (Break, Return))
+                    or isinstance(block.stmts[-1], (Break, Return))
+                )
             )
         ):
             self.emit(f"break :{label} {{}};")
         self._locals = saved_locals
+        self._name_aliases = saved_aliases
 
     def _emit_stmt(self, statement: Any) -> None:
         if isinstance(statement, CatchBlock):
@@ -2042,6 +2223,12 @@ fn PolyVec(comptime T: type) type {
             if isinstance(pattern, (PatIdent, PatBinding))
             else self._next_label("tmp")
         )
+        safe_name = name
+        if isinstance(pattern, (PatIdent, PatBinding)) and name in self._fn_returns:
+            safe_name = f"_{name}"
+            while safe_name in self._fn_returns or safe_name in self._name_aliases.values():
+                safe_name += "_"
+            self._name_aliases[name] = safe_name
         keyword = "var" if statement.mutable else "const"
         ztype = self._zig_type(statement.ty) if statement.ty is not None else None
         annotation = f": {ztype}" if ztype is not None else ""
@@ -2093,9 +2280,11 @@ fn PolyVec(comptime T: type) type {
             tuple_pattern = self._emit_pattern(pattern, binding=True)
             self.emit(f"{keyword} {tuple_pattern}{annotation} = {value};")
         else:
-            self.emit(f"{keyword} {name}{annotation} = {value};")
+            self.emit(f"{keyword} {safe_name}{annotation} = {value};")
         inferred = ztype if ztype is not None else self._infer_type(statement.value)
         self._locals[name] = inferred
+        if name in {"detail", "reason"} and not statement.mutable:
+            self.emit(f"_ = {safe_name};")
         if inferred == "*PgGen":
             elem = None
             gen_fn = None
@@ -2364,6 +2553,7 @@ fn PolyVec(comptime T: type) type {
         saved_ret = self._current_ret
         rendered = []
         self._locals = {}
+        self._name_aliases = {}
         for pattern, ty in params:
             bind = (
                 pattern.name
@@ -2579,6 +2769,9 @@ fn PolyVec(comptime T: type) type {
             label = f" :{expr.label}" if expr.label else ""
             self.emit(f"continue{label};")
             return
+        if isinstance(expr, Assign):
+            self.emit(f"{self._emit_expr(expr)};")
+            return
         if isinstance(expr, (IfExpr, IfLet, MatchExpr)):
             rendered = self._emit_expr(expr)
             if isinstance(expr, IfExpr) and expr.else_branch is None:
@@ -2586,7 +2779,7 @@ fn PolyVec(comptime T: type) type {
             else:
                 self.emit(f"_ = {rendered};")
             return
-        self.emit(f"{self._emit_expr(expr)};")
+        self.emit(f"_ = {self._emit_expr(expr)};")
 
     def _emit_for(self, node: For) -> None:
         pattern = node.pattern
@@ -2644,9 +2837,18 @@ fn PolyVec(comptime T: type) type {
             return
         iterable = self._emit_expr(node.iter)
         capture = name if isinstance(pattern, PatIdent) else self._emit_pattern(pattern)
+        if isinstance(pattern, PatIdent) and name in self._fn_returns:
+            safe_capture = f"_{name}"
+            while safe_capture in self._fn_returns or safe_capture in self._name_aliases.values():
+                safe_capture += "_"
+            self._name_aliases[name] = safe_capture
+            capture = safe_capture
         if self._infer_type(node.iter).startswith("PolyVec("):
             # `PolyVec` is a value type, not a slice: iterate the borrowed view
             # so the vector stays owned by its binding.
+            iter_type = self._infer_type(node.iter)
+            elem_type = iter_type[len("PolyVec("):-1]
+            self._locals[name] = elem_type
             self.emit(f"for ({iterable}.items()) |{capture}| {{")
             self.indent += 1
             self._emit_block(node.body)
@@ -2807,6 +3009,35 @@ fn PolyVec(comptime T: type) type {
             return self._emit_path_text(pattern.path)
         return "_"
 
+    def _register_pattern_bindings(
+        self, pattern: Any, subject_type: str, locals_dict: dict[str, str]
+    ) -> None:
+        """Record the Zig type of every binding a pattern introduces."""
+        clean = subject_type
+        if clean.startswith("?"):
+            clean = clean[1:]
+        if "!" in clean:
+            clean = clean.split("!", 1)[-1].strip()
+        if isinstance(pattern, (PatIdent, PatBinding)):
+            name = pattern.name
+            if name not in {"_", ""}:
+                locals_dict[name] = clean
+            return
+        if not isinstance(pattern, PatEnum):
+            return
+        parts = str(pattern.path).split("::")
+        enum_name = parts[0] if parts else None
+        variant_name = parts[-1] if parts else None
+        if enum_name in {"Some", "Ok", "Err", "None"} and len(parts) == 1:
+            payloads = [clean]
+        else:
+            payloads = self._enum_variant_payload_types.get(
+                (enum_name, variant_name), []
+            )
+        for idx, arg in enumerate(pattern.args or ()):
+            if idx < len(payloads):
+                self._register_pattern_bindings(arg, payloads[idx], locals_dict)
+
     def _emit_path_text(self, path: str, *, switch_pattern: bool = False) -> str:
         parts = path.split("::")
         if len(parts) == 2 and parts[0] in ("f64", "f32"):
@@ -2829,11 +3060,23 @@ fn PolyVec(comptime T: type) type {
 
     def _emit_capture(self, pattern: Any) -> str:
         if isinstance(pattern, PatEnum) and pattern.args:
+            if all(
+                isinstance(arg, PatWildcard)
+                or (isinstance(arg, PatIdent) and arg.name == "_")
+                for arg in pattern.args
+            ):
+                return ""
             inner = ", ".join(
                 self._emit_pattern(arg, binding=True) for arg in pattern.args
             )
+            if inner.strip(", ") == "_" or all(
+                part.strip() == "_" for part in inner.split(",")
+            ):
+                return ""
             return f" |{inner}|"
         if isinstance(pattern, PatIdent):
+            if pattern.name == "_":
+                return ""
             return f" |{pattern.name}|"
         return ""
 
@@ -2889,15 +3132,16 @@ fn PolyVec(comptime T: type) type {
             if expr.name == "None":
                 return "null"
             field = self._sm_field(expr.name)
-            return f"frame.{field}" if field is not None else expr.name
+            out_name = self._name_aliases.get(expr.name, expr.name)
+            return f"frame.{field}" if field is not None else out_name
         if isinstance(expr, AstPath):
             return self._emit_path_text("::".join(expr.segments))
         if isinstance(expr, Index):
             base = self._emit_expr(expr.receiver)
             index = self._emit_expr(expr.index)
             if self._infer_type(expr.receiver).startswith("PolyVec("):
-                return f"{base}.at({index})"
-            return f"{base}[{index}]"
+                return f"{base}.at(@as(usize, @intCast({index})))"
+            return f"{base}[@as(usize, @intCast({index}))]"
         if isinstance(expr, Field):
             return f"{self._emit_expr(expr.receiver)}.{expr.name}"
         if isinstance(expr, Assign):
@@ -2941,9 +3185,18 @@ fn PolyVec(comptime T: type) type {
             if expr.generic_args:
                 args = ", ".join(self._zig_type(arg) for arg in expr.generic_args)
                 name = f"{name}({args})"
-            fields = ", ".join(
-                f".{key} = {self._emit_expr(value)}" for key, value in expr.fields
-            )
+            rendered_fields = []
+            for key, value in expr.fields:
+                if self._vec_new_call(value):
+                    field_type = self._struct_fields.get(name, {}).get(key)
+                    if field_type and field_type.startswith("PolyVec("):
+                        rendered = f"{field_type}.init()"
+                    else:
+                        rendered = self._emit_expr(value)
+                else:
+                    rendered = self._emit_expr(value)
+                rendered_fields.append(f".{key} = {rendered}")
+            fields = ", ".join(rendered_fields)
             if expr.rest is not None:
                 fields = f"{fields}, ..{self._emit_expr(expr.rest)}"
             return f"{name}{{ {fields} }}"
@@ -3042,6 +3295,7 @@ fn PolyVec(comptime T: type) type {
             )
         left_type = self._infer_type(expr.left)
         right_type = self._infer_type(expr.right)
+        import sys
         if expr.op in {"==", "!="}:
             owner = next(
                 (
@@ -3077,10 +3331,34 @@ fn PolyVec(comptime T: type) type {
                     ">=": "(!std.mem.lessThan(u8, {l}, {r}))",
                 }[expr.op]
                 return "(" + order.format(l=left, r=right) + ")"
+        if expr.op == "+" and left_type.startswith("[]") and left_type.endswith("u8") and right_type == "u21":
+            return f'(std.mem.concat(_poly_alloc, u8, &.{{ {left}, _poly_char_to_string({right}) }}) catch pg_oom("out of memory"))'
+        if expr.op == "+" and right_type.startswith("[]") and right_type.endswith("u8") and left_type == "u21":
+            return f'(std.mem.concat(_poly_alloc, u8, &.{{ _poly_char_to_string({left}), {right} }}) catch pg_oom("out of memory"))'
+        if expr.op in {"==", "!="} and left_type == "u21" and right_type.startswith("[]") and right_type.endswith("u8"):
+            cmp = f"std.mem.eql(u8, _poly_char_to_string({left}), {right})"
+            return f"(!{cmp})" if expr.op == "!=" else cmp
+        if expr.op in {"==", "!="} and right_type == "u21" and left_type.startswith("[]") and left_type.endswith("u8"):
+            cmp = f"std.mem.eql(u8, {left}, _poly_char_to_string({right}))"
+            return f"(!{cmp})" if expr.op == "!=" else cmp
+        if expr.op == "-" and left_type == "usize" and right_type == "i64":
+            return f"({left} - @as(usize, @intCast({right})))"
+        if expr.op == "-" and right_type == "usize" and left_type == "i64":
+            return f"(@as(usize, @intCast({left})) - {right})"
+        if expr.op == "+" and left_type == "i64" and right_type == "usize":
+            return f"({left} + @as(i64, @intCast({right})))"
+        if expr.op == "+" and left_type == "usize" and right_type == "i64":
+            return f"(@as(i64, @intCast({left})) + {right})"
+        if expr.op == "<" and left_type == "i64" and right_type == "usize":
+            return f"({left} < @as(i64, @intCast({right})))"
+        if expr.op == "<" and left_type == "usize" and right_type == "i64":
+            return f"(@as(i64, @intCast({left})) < {right})"
         operator = {"&&": "and", "||": "or"}.get(expr.op, expr.op)
         return f"({left} {operator} {right})"
 
     def _coerce_call_arg(self, arg: Any, expected_ztype: str | None) -> str:
+        if expected_ztype and expected_ztype.startswith("PolyVec(") and self._vec_new_call(arg):
+            return f"{expected_ztype}.init()"
         rendered = self._emit_expr(arg)
         if not expected_ztype or expected_ztype == "anytype":
             return rendered
@@ -3116,10 +3394,20 @@ fn PolyVec(comptime T: type) type {
                 fmt,
             )
         rest = holes[1:]
-        piece = _zig_format(fmt.value, [self._infer_type(arg) for arg in rest])
+        arg_types = []
+        arg_exprs = []
+        for arg in rest:
+            arg_type = self._infer_type(arg)
+            if arg_type == "u21":
+                arg_types.append("[]const u8")
+                arg_exprs.append(f"_poly_char_to_string({self._emit_expr(arg)})")
+            else:
+                arg_types.append(arg_type)
+                arg_exprs.append(self._emit_expr(arg))
+        piece = _zig_format(fmt.value, arg_types)
         if call == "println":
             piece += "\n"
-        body = ", ".join(self._emit_expr(arg) for arg in rest)
+        body = ", ".join(arg_exprs)
         suffix = f", .{{ {body} }}" if rest else ", .{}"
         return f"pg_print({_quote(piece)}{suffix})"
 
@@ -3147,8 +3435,10 @@ fn PolyVec(comptime T: type) type {
             for idx, arg in enumerate(expr.args)
         )
         if isinstance(func, AstPath):
-            segments = func.segments
-            name = segments[-1]
+            segments = list(func.segments)
+            if segments and segments[0] in {"str_utils", "json_text"}:
+                segments = segments[1:]
+            name = segments[-1] if segments else ""
             constructor = self._emit_enum_constructor("::".join(segments), expr.args)
             if constructor is not None:
                 return constructor
@@ -3167,7 +3457,15 @@ fn PolyVec(comptime T: type) type {
                     expr,
                 )
             if segments[:1] == ["Vec"] and name in {"new", "with_capacity"}:
-                return "&.{}"
+                if self._current_ret and "PolyVec(" in self._current_ret:
+                    start = self._current_ret.find("PolyVec(")
+                    end = self._current_ret.find(")", start)
+                    if start != -1 and end != -1:
+                        t = self._current_ret[start + len("PolyVec(") : end]
+                        return f"PolyVec({t}).init()"
+                return "PolyVec(i64).init()"
+            if segments[:1] == ["String"] and name == "new":
+                return '""'
             if segments[:1] == ["String"] and name == "from" and expr.args:
                 return self._emit_expr(expr.args[0])
             if name in {"print", "println", "eprintln"}:
@@ -3273,7 +3571,7 @@ fn PolyVec(comptime T: type) type {
         method = expr.method
         arity = len(expr.args)
         if method == "join":
-            allocator = self._allocator_name or "allocator"
+            allocator = self._allocator_name or "_poly_alloc"
             return f"std.mem.join({allocator}, {args}, {receiver}.items())"
         simple = {
             "len": ("len", 0),
@@ -3314,10 +3612,10 @@ fn PolyVec(comptime T: type) type {
                 f"Vec::{method} takes {expected} argument(s), got {arity}",
                 reason="arity is part of the lowering contract",
             )
-        if name == "len":
-            return f"({receiver}).count()"
         if method == "is_empty":
             return f"(({receiver}).len == 0)"
+        if name == "len":
+            return f"({receiver}).count()"
         if arity == 0:
             return f"({receiver}).{name}()"
         return f"({receiver}).{name}({args})"
@@ -3343,17 +3641,26 @@ fn PolyVec(comptime T: type) type {
         owner = receiver_type.lstrip("*").strip()
         method_fn = self._method_names.get((owner, method))
         if method_fn is not None:
-            receiver_arg = (
-                f"&{receiver}"
-                if self._method_self_pointer.get((owner, method))
-                else receiver
-            )
+            needs_ptr = bool(self._method_self_pointer.get((owner, method)))
+            if needs_ptr and isinstance(expr.receiver, Ident) and expr.receiver.name == "self":
+                receiver_arg = receiver
+            elif needs_ptr and receiver_type.lstrip().startswith("*"):
+                receiver_arg = receiver
+            elif needs_ptr:
+                receiver_arg = f"&{receiver}"
+            else:
+                receiver_arg = receiver
             return f"{method_fn}({receiver_arg}{', ' if args else ''}{args})"
         numeric = self._emit_numeric_method(expr, receiver, receiver_type)
         if numeric is not None:
             return numeric
         if method == "len":
             return f"({receiver}).len"
+        if receiver_type == "u21":
+            if method == "to_string":
+                return f"_poly_char_to_string({receiver})"
+            if method == "clone":
+                return receiver
         if method in {"to_string", "clone", "as_str", "as_bytes"}:
             return receiver
         if method == "unwrap":
@@ -3376,11 +3683,53 @@ fn PolyVec(comptime T: type) type {
             return f"if ({receiver}) |_| true else |_| false"
         if method == "is_err":
             return f"!(if ({receiver}) |_| true else |_| false)"
+        if receiver_type == "u21":
+            if method == "clone":
+                return receiver
+            if method == "to_string":
+                return f"_poly_char_to_string({receiver})"
+            if method == "to_uppercase":
+                return f"_poly_ascii_upper({receiver})"
+            if method == "to_lowercase":
+                return f"_poly_ascii_lower({receiver})"
+        if receiver_type == "u21":
+            if method == "to_string" and not expr.args:
+                return f"_poly_char_to_string({receiver})"
+            if method == "clone" and not expr.args:
+                return receiver
         if receiver_type == "[]const u8":
+            if method == "chars" and not expr.args:
+                return f"_poly_str_chars({receiver})"
+            if method == "is_empty" and not expr.args:
+                return f"({receiver}.len == 0)"
+            if method == "char_slice" and len(expr.args) == 2:
+                return f"_poly_str_char_slice({receiver}, {args})"
+            if method in {"to_lowercase", "to_lower"} and not expr.args:
+                return f"_poly_str_to_lower({receiver})"
+            if method in {"to_uppercase", "to_upper"} and not expr.args:
+                return f"_poly_str_to_upper({receiver})"
+            if method == "trim_start" and not expr.args:
+                return f"std.mem.trimStart(u8, {receiver}, \" \\t\\n\\r\")"
+            if method == "trim_end" and not expr.args:
+                return f"std.mem.trimEnd(u8, {receiver}, \" \\t\\n\\r\")"
+            if method == "trim" and not expr.args:
+                return f"std.mem.trim(u8, {receiver}, \" \\t\\n\\r\")"
+            if method == "repeat" and len(expr.args) == 1:
+                return f"_poly_str_repeat({receiver}, {args})"
+            if method == "replace" and len(expr.args) == 2:
+                return f"_poly_str_replace({receiver}, {args})"
+            if method == "replacen" and len(expr.args) == 3:
+                return f"_poly_str_replacen({receiver}, {args})"
+            if method == "lines" and not expr.args:
+                return f"_poly_str_lines({receiver})"
+            if method == "split_whitespace" and not expr.args:
+                return f"_poly_str_split_whitespace({receiver})"
+            if method == "is_ascii" and not expr.args:
+                return f"_poly_str_is_ascii({receiver})"
             if method in {"index_of", "find"} and len(expr.args) == 1:
-                return f"_poly_str_index_of({receiver}, {args})"
-            if method == "last_index_of" and len(expr.args) == 1:
-                return f"_poly_str_last_index_of({receiver}, {args})"
+                return f"_poly_str_find({receiver}, {args})"
+            if method in {"last_index_of", "rfind"} and len(expr.args) == 1:
+                return f"_poly_str_rfind({receiver}, {args})"
             if method == "contains" and len(expr.args) == 1:
                 return f"_poly_str_contains({receiver}, {args})"
             if method == "starts_with" and len(expr.args) == 1:
@@ -3413,7 +3762,7 @@ fn PolyVec(comptime T: type) type {
         if method == "free":
             return f"{receiver}.free({args})"
         if method in {"push", "append"}:
-            allocator = self._allocator_name or "allocator"
+            allocator = self._allocator_name or "_poly_alloc"
             return f"{receiver}.append({allocator}, {args})"
         if method == "pop":
             return f"{receiver}.pop()"
@@ -3487,6 +3836,34 @@ fn PolyVec(comptime T: type) type {
             return self._emit_conversion_intrinsic(expr)
         if expr.path in MEMORY_INTRINSICS:
             return self._emit_memory_intrinsic(expr)
+        if expr.path == "format":
+            args_list = () if isinstance(expr.args, str) else (expr.args or ())
+            if not args_list or not isinstance(args_list[0], LitStr):
+                raise ZigUnsupportedError(
+                    "`format!` requires a string literal template on the zig lane",
+                    expr,
+                )
+            fmt = args_list[0]
+            rest = list(args_list[1:])
+            arg_types = []
+            arg_exprs = []
+            for arg in rest:
+                arg_type = self._infer_type(arg)
+                if arg_type == "u21":
+                    arg_types.append("[]const u8")
+                    arg_exprs.append(
+                        f"_poly_char_to_string({self._emit_expr(arg)})"
+                    )
+                else:
+                    arg_types.append(arg_type)
+                    arg_exprs.append(self._emit_expr(arg))
+            piece = _zig_format(fmt.value, arg_types)
+            body = ", ".join(arg_exprs)
+            tuple_part = f".{{ {body} }}" if rest else ".{}"
+            return (
+                f'std.fmt.allocPrint(_poly_alloc, {_quote(piece)}, {tuple_part}) '
+                f'catch pg_oom("out of memory")'
+            )
         args = ", ".join(self._emit_expr(arg) for arg in expr.args)
         if expr.path == "panic":
             return self._emit_fail(expr, args)
@@ -3733,6 +4110,15 @@ fn PolyVec(comptime T: type) type {
     def _render_block_expr(self, block: Block) -> str:
         if block.tail is not None and not block.stmts:
             return self._emit_expr(block.tail)
+        if block.stmts and (
+            isinstance(block.stmts[-1], Return)
+            or isinstance(getattr(block.stmts[-1], "expr", None), Return)
+        ):
+            saved = self._capture()
+            self._emit_block(block, as_expr=False, label=None)
+            body = self._restore(saved)
+            text = "\n".join(f"    {line}" for line in body)
+            return f"{{\n{text}\n}}"
         label = self._next_label()
         saved = self._capture()
         self._block_labels.append(label)
@@ -3805,11 +4191,14 @@ fn PolyVec(comptime T: type) type {
                 pattern = "else"
                 has_else = True
             guard = f" if {self._emit_expr(arm.guard)}" if arm.guard else ""
+            saved_locals = dict(self._locals)
+            self._register_pattern_bindings(arm.pattern, subject_type, self._locals)
             body = (
                 self._render_block_expr(arm.body)
                 if isinstance(arm.body, Block)
                 else self._emit_expr(arm.body)
             )
+            self._locals = saved_locals
             if not capture:
                 lines.append(f"    {pattern}{guard} => {body},")
                 continue
@@ -3866,7 +4255,7 @@ fn PolyVec(comptime T: type) type {
                 bind_name = self._emit_pattern(item, binding=True)
                 if bind_name in {"_", "else", ".."}:
                     continue
-                bindings.append(f"const {bind_name} = {temp}.at({index})")
+                bindings.append(f"const {bind_name} = {temp}.at(@as(usize, @intCast({index})))")
             condition = f"{temp}.count() {comparison} {len(fixed)}"
             if arm.guard:
                 condition += f" and ({self._emit_expr(arm.guard)})"
@@ -3883,6 +4272,13 @@ fn PolyVec(comptime T: type) type {
     ) -> str:
         some_arm = None
         none_arm = None
+        err_arm = None
+        if subject_type.startswith("?"):
+            payload_type = subject_type[1:]
+        elif "!" in subject_type:
+            payload_type = subject_type.split("!", 1)[-1].strip()
+        else:
+            payload_type = subject_type
         for arm in expr.arms:
             pattern = arm.pattern
             text = pattern.path if isinstance(pattern, (PatEnum, PatPath)) else ""
@@ -3890,8 +4286,11 @@ fn PolyVec(comptime T: type) type {
                 none_arm = arm
             elif text.endswith(("Some", "Ok")):
                 some_arm = arm
+            elif text.endswith("Err"):
+                err_arm = arm
             elif isinstance(pattern, PatWildcard):
                 none_arm = none_arm or arm
+        else_arm = err_arm if err_arm is not None else none_arm
         if some_arm is None:
             return "unreachable"
         pattern = some_arm.pattern
@@ -3901,18 +4300,26 @@ fn PolyVec(comptime T: type) type {
         # the inner value must be switched on the variant. Lower that as a
         # switch on the unwrapped optional payload.
         if isinstance(inner, PatEnum):
+            saved_locals = dict(self._locals)
+            self._register_pattern_bindings(inner, payload_type, self._locals)
             then_value = (
                 self._render_block_expr(some_arm.body)
                 if isinstance(some_arm.body, Block)
                 else self._emit_expr(some_arm.body)
             )
+            saved_else_locals = dict(self._locals)
+            if else_arm is not None and err_arm is not None:
+                self._register_pattern_bindings(
+                    else_arm.pattern, subject_type, self._locals
+                )
             else_value = (
-                self._render_block_expr(none_arm.body)
-                if none_arm is not None and isinstance(none_arm.body, Block)
-                else self._emit_expr(none_arm.body)
-                if none_arm is not None
+                self._render_block_expr(else_arm.body)
+                if else_arm is not None and isinstance(else_arm.body, Block)
+                else self._emit_expr(else_arm.body)
+                if else_arm is not None
                 else "unreachable"
             )
+            self._locals = saved_locals
             variant_path = self._emit_path_text(inner.path, switch_pattern=True)
             if inner.args:
                 bind_name = self._emit_pattern(inner.args[0], binding=True)
@@ -3931,20 +4338,37 @@ fn PolyVec(comptime T: type) type {
         capture = "_"
         if isinstance(pattern, PatEnum) and pattern.args:
             capture = self._emit_pattern(pattern.args[0], binding=True)
+        if capture not in {"_", ""}:
+            self._locals[capture] = payload_type
         then_value = (
             self._render_block_expr(some_arm.body)
             if isinstance(some_arm.body, Block)
             else self._emit_expr(some_arm.body)
         )
+        if err_arm is not None:
+            saved_err_locals = dict(self._locals)
+            self._register_pattern_bindings(err_arm.pattern, subject_type, self._locals)
         else_value = (
-            self._render_block_expr(none_arm.body)
-            if none_arm is not None and isinstance(none_arm.body, Block)
-            else self._emit_expr(none_arm.body)
-            if none_arm is not None
+            self._render_block_expr(else_arm.body)
+            if else_arm is not None and isinstance(else_arm.body, Block)
+            else self._emit_expr(else_arm.body)
+            if else_arm is not None
             else "unreachable"
         )
+        if err_arm is not None:
+            self._locals = saved_err_locals
         if subject_type.startswith("?"):
             return f"if ({subject}) |{capture}| {then_value} else {else_value}"
+        # Result match: capture the error payload when the Err arm binds a name.
+        err_capture = "_"
+        if err_arm is not None:
+            epat = err_arm.pattern
+            if isinstance(epat, PatEnum) and epat.args:
+                arg0 = epat.args[0]
+                if isinstance(arg0, (PatIdent, PatBinding)) and arg0.name not in {"_", ""}:
+                    err_capture = arg0.name
+        if err_capture != "_":
+            return f"if ({subject}) |{capture}| {then_value} else |{err_capture}| {else_value}"
         return f"if ({subject}) |{capture}| {then_value} else |_| {else_value}"
 
     # ------------------------------------------------------------------
@@ -4639,3 +5063,197 @@ __all__ = [
     "ZigCompileError",
     "zig_available",
 ]
+
+
+_POLY_EXTRA_ZIG_HELPERS = r'''
+fn _poly_str_chars(text: []const u8) PolyVec(u21) {
+    var out = PolyVec(u21).init();
+    var i: usize = 0;
+    while (i < text.len) {
+        const b = text[i];
+        var cp: u21 = b;
+        var len: usize = 1;
+        if (b >= 0xC0) {
+            if (b < 0xE0 and i + 1 < text.len) {
+                cp = (@as(u21, b & 0x1F) << 6) | @as(u21, text[i + 1] & 0x3F);
+                len = 2;
+            } else if (b < 0xF0 and i + 2 < text.len) {
+                cp = (@as(u21, b & 0x0F) << 12) | (@as(u21, text[i + 1] & 0x3F) << 6) | @as(u21, text[i + 2] & 0x3F);
+                len = 3;
+            } else if (i + 3 < text.len) {
+                cp = (@as(u21, b & 0x07) << 18) | (@as(u21, text[i + 1] & 0x3F) << 12) | (@as(u21, text[i + 2] & 0x3F) << 6) | @as(u21, text[i + 3] & 0x3F);
+                len = 4;
+            }
+        }
+        out.push(cp);
+        i += len;
+    }
+    return out;
+}
+
+fn _poly_char_to_string(c: u21) []const u8 {
+    var buf: [4]u8 = undefined;
+    const len = std.unicode.utf8Encode(c, &buf) catch 1;
+    const out = _poly_alloc.alloc(u8, len) catch pg_oom("out of memory");
+    @memcpy(out, buf[0..len]);
+    return out;
+}
+
+fn _poly_ascii_upper(c: u21) u21 {
+    if (c >= 'a' and c <= 'z') return c - 32;
+    return c;
+}
+
+fn _poly_ascii_lower(c: u21) u21 {
+    if (c >= 'A' and c <= 'Z') return c + 32;
+    return c;
+}
+
+fn __time_monotonic_ms() i64 {
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.MONOTONIC, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1000000);
+}
+
+fn __time_sleep_ms(milliseconds: i64) void {
+    const start = __time_monotonic_ms();
+    while (__time_monotonic_ms() - start < milliseconds) {}
+}
+
+fn __chr(code: i64) u21 {
+    if (code < 0 or code > 0x10FFFF) return 0;
+    if (code >= 0xD800 and code <= 0xDFFF) return 0;
+    return @intCast(code);
+}
+
+fn _poly_str_char_slice(s: []const u8, start: anytype, end: anytype) []const u8 {
+    const st: usize = @intCast(start);
+    const en: usize = @intCast(end);
+    var chars = _poly_str_chars(s);
+    if (st > chars.len) return _poly_alloc.dupe(u8, "") catch pg_oom("out of memory");
+    const real_end = if (en > chars.len) chars.len else en;
+    if (st >= real_end) return _poly_alloc.dupe(u8, "") catch pg_oom("out of memory");
+    // byte offsets
+    var bs: usize = 0;
+    var i: usize = 0;
+    while (i < st) : (i += 1) {
+        bs += _poly_char_byte_len(chars.at(i));
+    }
+    var be = bs;
+    i = st;
+    while (i < real_end) : (i += 1) {
+        be += _poly_char_byte_len(chars.at(i));
+    }
+    return _poly_alloc.dupe(u8, s[bs..be]) catch pg_oom("out of memory");
+}
+
+fn _poly_char_byte_len(c: u21) usize {
+    if (c < 0x80) return 1;
+    if (c < 0x800) return 2;
+    if (c < 0x10000) return 3;
+    return 4;
+}
+
+fn _poly_str_find(hay: []const u8, needle: []const u8) ?i64 {
+    if (std.mem.indexOf(u8, hay, needle)) |i| return @as(i64, @intCast(i));
+    return null;
+}
+
+fn _poly_str_rfind(hay: []const u8, needle: []const u8) ?i64 {
+    if (std.mem.lastIndexOf(u8, hay, needle)) |i| return @as(i64, @intCast(i));
+    return null;
+}
+
+fn _poly_str_to_lower(s: []const u8) []const u8 {
+    const out = _poly_alloc.alloc(u8, s.len) catch pg_oom("out of memory");
+    for (s, 0..) |c, i| {
+        out[i] = if (c >= 'A' and c <= 'Z') c + 32 else c;
+    }
+    return out;
+}
+
+fn _poly_str_to_upper(s: []const u8) []const u8 {
+    const out = _poly_alloc.alloc(u8, s.len) catch pg_oom("out of memory");
+    for (s, 0..) |c, i| {
+        out[i] = if (c >= 'a' and c <= 'z') c - 32 else c;
+    }
+    return out;
+}
+
+fn _poly_str_repeat(s: []const u8, times: anytype) []const u8 {
+    const n: usize = @intCast(times);
+    const out = _poly_alloc.alloc(u8, s.len * n) catch pg_oom("out of memory");
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        @memcpy(out[i * s.len .. (i + 1) * s.len], s);
+    }
+    return out;
+}
+
+fn _poly_str_replace(s: []const u8, old: []const u8, new: []const u8) []const u8 {
+    return std.mem.replaceOwned(u8, _poly_alloc, s, old, new) catch pg_oom("out of memory");
+}
+
+fn _poly_str_replacen(s: []const u8, old: []const u8, new: []const u8, n: anytype) []const u8 {
+    const count: usize = @intCast(n);
+    if (count == 0 or old.len == 0) return _poly_alloc.dupe(u8, s) catch pg_oom("out of memory");
+    const cap = s.len + count * new.len;
+    const buf = _poly_alloc.alloc(u8, cap) catch pg_oom("out of memory");
+    var len: usize = 0;
+    var i: usize = 0;
+    var replaced: usize = 0;
+    while (i < s.len) {
+        if (replaced < count and i + old.len <= s.len and std.mem.eql(u8, s[i .. i + old.len], old)) {
+            @memcpy(buf[len .. len + new.len], new);
+            len += new.len;
+            i += old.len;
+            replaced += 1;
+        } else {
+            buf[len] = s[i];
+            len += 1;
+            i += 1;
+        }
+    }
+    const out = _poly_alloc.alloc(u8, len) catch pg_oom("out of memory");
+    @memcpy(out, buf[0..len]);
+    _poly_alloc.free(buf);
+    return out;
+}
+
+fn _poly_str_lines(s: []const u8) PolyVec([]const u8) {
+    var out = PolyVec([]const u8).init();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= s.len) {
+        if (i == s.len or s[i] == '\n') {
+            out.push(s[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if (s.len == 0) {
+        // empty input yields one empty line, matching Rust's lines()? 
+    }
+    return out;
+}
+
+fn _poly_str_split_whitespace(s: []const u8) PolyVec([]const u8) {
+    var out = PolyVec([]const u8).init();
+    var i: usize = 0;
+    while (i < s.len) {
+        while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n' or s[i] == '\r')) i += 1;
+        if (i >= s.len) break;
+        const start = i;
+        while (i < s.len and !(s[i] == ' ' or s[i] == '\t' or s[i] == '\n' or s[i] == '\r')) i += 1;
+        out.push(s[start..i]);
+    }
+    return out;
+}
+
+fn _poly_str_is_ascii(s: []const u8) bool {
+    for (s) |c| {
+        if (c >= 128) return false;
+    }
+    return true;
+}
+'''

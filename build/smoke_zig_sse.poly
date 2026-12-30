@@ -1,0 +1,26 @@
+include!("std:llm");
+
+fn main() -> i64 {
+    let mut parser = SseParser::new();
+    let first = parser.feed("data: {\"choices\":[{\"delta\":{\"cont".to_string());
+    match first {
+        Ok(v) => println!("first {}", v.len()),
+        Err(_) => println!("first-err"),
+    }
+    let second = parser.feed("ent\":\"he\"}}]}\r\n\r\n: comment\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"l".to_string());
+    match second {
+        Ok(v) => println!("second {}", v.len()),
+        Err(_) => println!("second-err"),
+    }
+    let third = parser.feed("lo\"}}]}\n\ndata: [DONE]\n\n".to_string());
+    match third {
+        Ok(v) => println!("third {} {}", v.len(), parser.is_done()),
+        Err(_) => println!("third-err"),
+    }
+    let all = parse_stream_response("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\r\n\r\n".to_string());
+    match all {
+        Ok(v) => println!("all {} {}", v.len(), collect_stream_text(v)),
+        Err(_) => println!("all-err"),
+    }
+    0
+}

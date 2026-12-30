@@ -111,7 +111,19 @@ pub fn is_palindrome(text: String) -> bool {
 
 // Trim every leading/trailing character found in `chars`.
 pub fn trim_matches(text: String, chars: String) -> String {
-    text.trim_matches(|c: char| chars.contains(c.to_string()))
+    let mut start: i64 = 0;
+    let mut end: i64 = text.len() as i64;
+    while start < end {
+        let c = text.chars()[start as usize].to_string();
+        if !chars.contains(c) { break; }
+        start = start + 1;
+    }
+    while end > start {
+        let c = text.chars()[(end - 1) as usize].to_string();
+        if !chars.contains(c) { break; }
+        end = end - 1;
+    }
+    char_slice(text, start, end)
 }
 
 // Replace only the first occurrence of `needle`.
@@ -250,11 +262,10 @@ pub fn count_words(text: String) -> i64 {
 }
 
 pub fn pad_center(text: String, width: usize, fill: String) -> String {
-    let size = text.chars().len();
+    let size = text.chars().len() as usize;
     if size >= width || fill.is_empty() { return text; }
     let padding = width - size;
     let left = padding / 2;
-    let right = padding - left;
     pad_right(pad_left(text, size + left, fill.clone()), width, fill)
 }
 

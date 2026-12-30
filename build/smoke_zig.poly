@@ -1,0 +1,18 @@
+include!("std:llm");
+
+fn main() -> i64 {
+    let cfg = LlmConfig::new("https://api.test/v1/chat/completions".to_string(), "m".to_string());
+    let mut msgs: Vec<Message> = Vec::new();
+    msgs.push(Message::user("hi".to_string()));
+    println!("{}", build_chat_request(cfg, msgs));
+    let reply = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    match parse_chat_response(reply.to_string()) {
+        Ok(r) => println!("reply:{}", r.text()),
+        Err(_) => println!("error"),
+    }
+    match parse_chat_response("{".to_string()) {
+        Ok(_) => println!("unexpected"),
+        Err(_) => println!("malformed"),
+    }
+    0
+}

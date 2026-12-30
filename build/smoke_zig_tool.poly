@@ -1,0 +1,14 @@
+include!("std:llm");
+
+fn main() -> i64 {
+    let reply_body = "{\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[{\"id\":\"call_9\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"sunny\"}}]}}]}";
+    match parse_chat_response(reply_body.to_string()) {
+        Ok(r) => {
+            println!("calls {} {}", r.has_tool_calls(), r.tool_call_count());
+            let call = r.first_tool_call().unwrap();
+            println!("call {} {} {}", call.id(), call.function_name(), call.arguments_json().contains("sunny".to_string()));
+        },
+        Err(_) => println!("tool-parse-error"),
+    }
+    0
+}

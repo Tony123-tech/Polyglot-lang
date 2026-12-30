@@ -168,13 +168,13 @@ impl Parser {
         return out;
     }
 
-    fn expect(&mut self, wanted: char, what: String) -> Result<bool, String> {
+    fn expect(&mut self, wanted: char) -> Result<bool, String> {
         if self.peek() != wanted {
             let found = self.peek();
             if found == '\0' {
-                return Err(self.fail(format!("expected {}, found end of input", what)));
+                return Err(self.fail(format!("expected `{}`, found end of input", wanted)));
             }
-            return Err(self.fail(format!("expected {}, found `{}`", what, found)));
+            return Err(self.fail(format!("expected `{}`, found `{}`", wanted, found)));
         }
         self.pos = self.pos + 1;
         return Ok(true);
@@ -288,7 +288,7 @@ impl Parser {
     }
 
     fn parse_string(&mut self) -> Result<String, String> {
-        self.expect('"', "an opening quote".to_string())?;
+        self.expect('"')?;
         let mut out = "".to_string();
         while !self.eof() {
             let c = self.bump();
@@ -380,12 +380,12 @@ impl Parser {
     }
 
     fn parse_array(&mut self) -> Result<Json, String> {
-        self.expect('[', "`[`".to_string())?;
+        self.expect('[')?;
         if self.depth >= MAX_DEPTH {
             return Err(self.fail(format!("nesting deeper than {} levels", MAX_DEPTH)));
         }
         self.depth = self.depth + 1;
-        let mut items: Vec<Json> = [].to_vec();
+        let mut items: Vec<Json> = Vec::new();
         self.skip_ws();
         if self.peek() == ']' {
             self.pos = self.pos + 1;
@@ -418,12 +418,12 @@ impl Parser {
     }
 
     fn parse_object(&mut self) -> Result<Json, String> {
-        self.expect('{', "`{`".to_string())?;
+        self.expect('{')?;
         if self.depth >= MAX_DEPTH {
             return Err(self.fail(format!("nesting deeper than {} levels", MAX_DEPTH)));
         }
         self.depth = self.depth + 1;
-        let mut pairs: Vec<Pair> = [].to_vec();
+        let mut pairs: Vec<Pair> = Vec::new();
         self.skip_ws();
         if self.peek() == '}' {
             self.pos = self.pos + 1;
@@ -442,7 +442,7 @@ impl Parser {
             }
             let key = self.parse_string()?;
             self.skip_ws();
-            self.expect(':', "`:` after a key".to_string())?;
+            self.expect(':')?;
             let value = self.parse_value()?;
             pairs.push(Pair { key_text: key, value: value });
             self.skip_ws();
@@ -581,7 +581,7 @@ pub fn parse(text: String) -> Result<Json, String> {
 
 // Write a value back out: compact, keys in document order, numbers verbatim.
 pub fn stringify(value: Json) -> String {
-    let parts = jt_render(value, [].to_vec());
+    let parts = jt_render(value, Vec::new());
     let mut out = "".to_string();
     for part in parts {
         out = format!("{}{}", out, part);
@@ -631,7 +631,7 @@ pub fn at(value: Json, index: i64) -> Option<Json> {
 
 // Every key in document order, duplicates included.
 pub fn keys(value: Json) -> Vec<String> {
-    let mut out: Vec<String> = [].to_vec();
+    let mut out: Vec<String> = Vec::new();
     match value {
         Json::Object(pairs) => {
             for pair in pairs {
