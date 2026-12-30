@@ -1,10 +1,10 @@
-# Bytecode 後端（第七個後端）— Phase 10
+# Bytecode 後端（第七個後端）— Phase 11
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
 Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）、Phase 7（`match`）、
 Phase 8（`Vec<T>`）、Phase 9（可序列化 run＋真正 pause／resume 偵錯器）、
-Phase 10（`format!`）已完成**，範圍仍然刻意收窄。
+Phase 10（`format!`）、Phase 11（`VecDeque` ＋ `HashMap`）已完成**，範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -55,6 +55,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `tests/test_bytecode_phase8.py` | 24 個測試：`Vec` parity 15 個程式、變更原物件、GC 存活、快照往返、拒絕路徑 |
 | `tests/test_bytecode_phase9.py` | 17 個測試：run 文件形狀、digest、跨 VM／CLI 續跑、pause 只行一次、step 恰好一條 |
 | `tests/test_bytecode_phase10.py` | 26 個測試：`format!` parity 12 個程式、Display／Debug 分別、code shape、拒絕表 |
+| `tests/test_bytecode_phase11.py` | 30 個測試：`VecDeque`／`HashMap` parity 17 個程式、print 形態、相等語意、GC、快照、拒絕表 |
 
 ## 2. 支援範圍
 
@@ -99,6 +100,22 @@ Phase 10 加上 `format!`：
 - 降成 `LOAD_CONST`（字面段）＋各參數＋`CONCAT n`；`{:?}` 的洞多一條 `FMT_DEBUG`
 - Display 同 Debug 只喺兩個地方分家：字串（Display 冇引號、Debug 有），
   以及 enum payload（Display 走 reference 的 Python repr 出 `Some('hi')`，Debug 出 `Some("hi")`）
+
+Phase 11 加上兩個容器：
+
+- `VecDeque::new()`、`HashMap::new()`；方法：
+  - deque：`push_back`／`push_front`／`pop_front`／`pop_back`／`front`／`back`／`len`／`get`／`contains`／`clone`
+  - map：`insert`（回傳舊值 `Option`）／`get`／`remove`（都係 `Option`）／`len`／`contains_key`／`keys`／`values`／`clone`
+- `d[i]`、`for x in d.clone()`、`for k in m.clone()`（reference 的 map 迭代係**走 key**）
+- `keys()`／`values()` 係 `Vec`，所以印語言格式（`["a", "b"]`、`[1, 2]`）；
+  **容器本身**卻印 Python `repr`：`VecDeque([0, 1, 2])`、`VecDeque(['a', 'b'])`、
+  `VecDeque([P(x=1)])`、`VecDeque([])`、`{'a': 9}`、`{}`、`{1: True}`
+- deque 相等係**身分**（兩個內容相同的 deque `==` 係 `false`，因為 reference 用
+  `collections.deque`）；map 相等係**內容且唔理次序**（reference 用 dict）
+- `get` 由 0 起界：`d.get(-1)` 兩邊都係 `None`
+- 兩個都係可變聚合：`push_back`／`insert` 就地改，VM 一個物件；`clone` 係真複本
+- `for` 偵測：`VecDeque::clone`／`HashMap::clone` 的回傳型別在型別 pass 內係 `?`，
+  所以 `for x in d.clone()` 靠「穿過 `clone` 睇 receiver 型別」認（`_iter_kind`）
 
 ### `match` 的語意（同 reference 實測對齊）
 
@@ -173,10 +190,15 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | `format!` 的模板唔係字面量（`format!(s, 1)`） | `format! without a string literal template` |
 | `format!` 參數數同洞數唔對（少一個／多一個） | `format! with 1 placeholder(s) and 2 argument(s)` |
 | 其他巨集（`format_args!`、`println!`…） | `macro `format_args!`` |
+| deque／map 上唔在表內的方法（`pop_left`、`clear`…） | `` `clear` on a HashMap `` |
+| `HashMap` 用位置索引（`m[0]`） | `index expression` |
+| `VecDeque::with_capacity` 類構造器 | `VecDeque::with_capacity` |
+| `HashSet`（呢階段完全唔建模） | `HashSet::new` |
+| `for (k, v) in m`（tuple pattern；reference 直接 `TypeError`） | `pattern PTuple in `for`` |
 | 索引洞 `{0}`（實質喺上游被 expand 成「洞＋額外參數」） | 由上列參數數守衛接住 |
 
 以上全部喺 **lower 時**以
-`unsupported by bytecode backend (phase 10): <what> (at fn:line:col)` 拋出
+`unsupported by bytecode backend (phase 11): <what> (at fn:line:col)` 拋出
 （`BytecodeUnsupportedError`，承 `NotImplementedError`），程式未跑過一行。
 
 窄整數同浮點之所以要拒：reference lane 對窄整數會 wrap、對 `f64` 用 IEEE 語意，
@@ -217,6 +239,13 @@ Phase 4 加上 host call（`std:time` 的 seam）：
 | Display 同 Debug 的分別（字串引號、enum payload） | `test_display_drops_quotes_and_debug_keeps_them` |
 | `format!` 降成一串 `LOAD_CONST` ＋ 一條 `CONCAT` | `test_the_template_is_lowered_to_constants_and_one_concat` |
 | 索引洞在上游被展開（並由參數數守衛接住） | `test_an_indexed_hole_is_expanded_upstream` |
+| `VecDeque`／`HashMap` 同 reference 一致（17 個程式） | `test_containers_match_the_reference_lane` |
+| 容器 print 形態（Python repr，含巢狀／struct／Option） | `test_containers_match_the_reference_lane`（`deque_print_python_form`） |
+| 相等語意（deque 身分、map 內容無序） | `test_containers_match_the_reference_lane`（兩條相等案例） |
+| 容器就地可變、`clone` 係複本 | `test_one_deque_object_no_copy_on_push`、`test_one_map_object_no_copy_on_insert` |
+| 容器跨 sweep 存活（走 items／pairs） | `test_a_deque_and_a_map_survive_a_collection` |
+| 容器入快照並可重建 | `test_a_deque_and_a_map_reach_the_snapshot_and_decode`、`test_a_deque_inside_a_map_snapshots_as_a_reference` |
+| 容器標籤可分（唔會誤報做 vec） | `test_the_container_labels_are_traceable` |
 | 子集外的 pattern 指名拒絕 | `test_a_pattern_outside_the_subset_is_refused_by_name` |
 | 不動其他後端與 parity 契約 | 只加 registry 分支、`run` 的 `--backend` 選項、新目錄與新測試 |
 
@@ -243,12 +272,12 @@ trace.coverage()          # 0.0 .. 1.0，分母係 len(TARGETS)
 指令。插入指令會令每份反匯編的 `pc` 全部位移，parity 測試就變成比較另一條指令流；VM 本來就逐條
 dispatch，直接由指令命名所跑的構造，資訊一樣，程式零成本，lowerer 同標籤表亦唔需要同步。
 
-- 標籤講**構造**唔講 opcode 編號：`bc:defer:run:error`、`bc:call:host`、`bc:vec:method`、`bc:format:build`…（34 個）
+- 標籤講**構造**唔講 opcode 編號：`bc:defer:run:error`、`bc:call:host`、`bc:vec:method`、`bc:format:build`、`bc:deque:method`…（38 個）
 - 兩個標籤由 frame 狀態決定，同一個 opcode 可以係兩件事：`RUN_DEFERS` 睇 `error_exit` 決定
   normal／error；`YIELD` 第二次踩到係 `bc:gen:resume` 而唔係 `bc:gen:yield`
 - 純簿記（`LOAD_SLOT`／`STORE_SLOT`／`DUP`／`POP`…）在表內標成 `None`，唔算構造；**冇表項**的
   opcode 才報 `bc:op:<NAME>`，呢個 catch-all 就係「標籤表落後於 VM」的訊號
-- `TARGETS` 係封閉集合，測試要求一個小 corpus 踩得晒全部 34 個標籤——死標籤會靜靜拉低覆蓋率
+- `TARGETS` 係封閉集合，測試要求一個小 corpus 踩得晒全部 38 個標籤——死標籤會靜靜拉低覆蓋率
 - 賬本 JSON 形狀同 `tools/fuzz_cache.py` 一致（`targets`／`hits`／`coverage`），但**分開一份**
   （`build/fuzz/coverage-bytecode.json`）：共用那份量的是 python／c99／zig 的 lowering 分支，
   把 VM 的 run-time 標籤撈入去會令「coverage」同時代表兩件事。`tools/` 呢一階段完全冇改。
@@ -345,6 +374,7 @@ d.ops()                               # trace=True 時：逐條 opcode 名
 | 窄整數、`f32`／`f64`、`char` | 支援 | 指名拒絕 |
 | `[T; n]` 與 `[a, b]` | 兩者都是 Python list | `[a, b]` 同 Vec 一個行為（見下） |
 | `format!` 的 spec／索引洞／參數數不符 | spec 交 Python `str.format`；短參數表直接 ICE | 指名拒絕（見 §3） |
+| `Option::unwrap` 等方法 | 支援 | 指名拒絕（`method call`；測試改用 `match`） |
 | 對捕獲的 upvalue 呼叫 Vec 方法（`|| v.push(9)`） | 視所有權而定，多數 `E009` | 指名拒絕（`method call`） |
 
 聚合值的 print 已經對齊：struct 欄位照語言格式（`ok: true`、`name: "yo"`），
@@ -411,12 +441,12 @@ digest **唔包行號**：加個註解唔會令舊 run 失效，改一條指令�
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
 `TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅ →
-可序列化 run＋pause／resume 偵錯器 ✅ → `format!` ✅。
-未做：`VecDeque`／`HashMap` 等構造本身；把 `bc:*` 標籤併入 `tools/fast_fuzz.py`
+可序列化 run＋pause／resume 偵錯器 ✅ → `format!` ✅ → `VecDeque`／`HashMap` ✅。
+未做：把 `bc:*` 標籤併入 `tools/fast_fuzz.py`
 的競選迴圈（要另外決定 bytecode 算唔算一條 differential lane）；pause 只限指令邊界，
 host call 或 handler 中間唔可以停（決定性理由見上）。
 
-`PHASE` 由 `phase 9` 起跳到 `phase 10`：phase 9 冇加語言構造所以當時冇升，
-phase 10 加咗 `format!`，所以「未支援」訊息講的子集版本跟住升。測試讀 `PHASE`
+`PHASE` 由 `phase 9` 起跳到 `phase 10`（`format!`），再升到 `phase 11`（兩個容器）；
+「未支援」訊息講的就是當前子集版本。測試讀 `PHASE`
 而非硬編字串，之後每次升 phase 都唔需要改測試。
 做完一階、測試綠、commit 之後，先開下一階。

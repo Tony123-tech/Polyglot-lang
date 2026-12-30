@@ -1,4 +1,4 @@
-"""Bytecode backend — phase 10 (the seventh backend).
+"""Bytecode backend — phase 11 (the seventh backend).
 
 Public surface::
 
@@ -12,8 +12,9 @@ Public surface::
     run.resume()                                                  # continue it
 
 Modules:
-    vm.py       values, heap, frames, opcode dispatch (with ``VecVal``)
-    lower.py    shared IR -> flat instructions (values, closures, defer, generators, match, Vec, format!)
+    vm.py       values, heap, frames, opcode dispatch (``VecVal``, ``DequeVal``, ``MapVal``)
+    lower.py    shared IR -> flat instructions (values, closures, defer, generators, match, Vec,
+                VecDeque, HashMap, format!)
     host.py     the reserved host names this phase wires (the std:time seam)
     trace.py    TRACE_LABEL: which constructs a run reached, for coverage
     snapshot.py a flat object graph of the heap and the frames, as plain data

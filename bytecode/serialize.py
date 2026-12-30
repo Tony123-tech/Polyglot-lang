@@ -40,6 +40,8 @@ from .vm import (
     Program,
     StructVal,
     VecVal,
+    DequeVal,
+    MapVal,
     VM,
 )
 
@@ -147,6 +149,21 @@ class _Encoder:
                 "$": "vec",
                 "elem": value.elem,
                 "items": [self.ref(item) for item in value.items],
+            }
+        if isinstance(value, DequeVal):
+            return {
+                "$": "deque",
+                "elem": value.elem,
+                "items": [self.ref(item) for item in value.items],
+            }
+        if isinstance(value, MapVal):
+            return {
+                "$": "map",
+                "key": value.key,
+                "value": value.value,
+                "pairs": [
+                    [self.ref(key), self.ref(item)] for key, item in value.pairs
+                ],
             }
         if isinstance(value, Cell):
             return {"$": "cell", "value": self.ref(value.value)}
@@ -324,6 +341,16 @@ def load_run(
             built[index] = EnumVal(node["ty"], node["variant"], ())
         elif kind == "vec":
             built[index] = VecVal(items=[None] * len(node["items"]), elem=node["elem"])
+        elif kind == "deque":
+            built[index] = DequeVal(
+                items=[None] * len(node["items"]), elem=node["elem"]
+            )
+        elif kind == "map":
+            built[index] = MapVal(
+                pairs=[(None, None)] * len(node["pairs"]),
+                key=node["key"],
+                value=node["value"],
+            )
         elif kind == "cell":
             built[index] = Cell()
         elif kind == "list":
@@ -352,6 +379,13 @@ def load_run(
             target.payload = tuple(_resolve(item, built) for item in node["payload"])
         elif kind == "vec":
             target.items[:] = [_resolve(item, built) for item in node["items"]]
+        elif kind == "deque":
+            target.items[:] = [_resolve(item, built) for item in node["items"]]
+        elif kind == "map":
+            target.pairs[:] = [
+                (_resolve(key, built), _resolve(item, built))
+                for key, item in node["pairs"]
+            ]
         elif kind == "cell":
             target.value = _resolve(node["value"], built)
         elif kind == "list":

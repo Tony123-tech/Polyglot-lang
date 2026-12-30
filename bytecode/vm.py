@@ -42,6 +42,7 @@ __all__ = [
     "BytecodeUnsupportedError",
     "Cell",
     "ClosureVal",
+    "DequeVal",
     "EnumVal",
     "Frame",
     "Function",
@@ -49,6 +50,7 @@ __all__ = [
     "Heap",
     "HostFn",
     "Instr",
+    "MapVal",
     "Program",
     "StructVal",
     "UpvalueSpec",
@@ -60,7 +62,7 @@ __all__ = [
 #: The phase this VM models.  Both the refusal message and the docs name it, so
 #: it lives in one place: :class:`BytecodeUnsupportedError` defaults to it and
 #: :mod:`bytecode.lower` imports it rather than keeping a second copy.
-PHASE = "phase 10"
+PHASE = "phase 11"
 
 
 class VMError(RuntimeError):
@@ -151,6 +153,98 @@ class EnumVal:
             return f"{self.ty}::{self.variant}"
         inner = ", ".join(repr(item) for item in self.payload)
         return f"{self.ty}::{self.variant}({inner})"
+
+
+@dataclass(eq=False)
+class DequeVal:
+    """A `VecDeque<T>`: a list with both ends open.
+
+    `eq=False` is deliberate and was measured, not assumed: the reference lane
+    keeps a deque as a Python ``collections.deque``, which compares by *identity*
+    (so `d == e` is `false` for two equal deques), while its `HashMap` wraps a
+    dict and compares by contents.  Reproducing that is the honest choice here —
+    a deque is mutable, and the only equal deque is the same object.
+    """
+
+    items: list[Any] = field(default_factory=list)
+    #: The element type as source spelled it, for disassembly and messages only.
+    elem: str = ""
+
+    def __repr__(self) -> str:
+        return f"<deque {len(self.items)} of {self.elem or '?'}>"
+
+    __hash__ = None  # a mutable sequence is not hashable
+
+
+#: "There was no value": an out-of-range index and a missing key share it, which
+#: is what lets both answer `Option<T>`.
+_MISSING = object()
+
+
+@dataclass
+class MapVal:
+    """A `HashMap<K, V>`: insertion-ordered pairs, compared by contents.
+
+    Pairs are a list rather than a dict because the keys are VM values (a
+    `StructVal` is unhashable, and so is anything holding a vector), and because
+    the reference lane's order is insertion order with a replaced value keeping
+    its first position.  A program here is small, so a linear probe is the right
+    shape: fewer moving parts than a hash table, the same answers.
+    """
+
+    pairs: list[tuple[Any, Any]] = field(default_factory=list)
+    #: Key and value type as source spelled them, for messages only.
+    key: str = ""
+    value: str = ""
+
+    def __repr__(self) -> str:
+        return f"<map {len(self.pairs)} of {self.key or '?'} -> {self.value or '?'}>"
+
+    def find(self, key: Any) -> int:
+        """The index of ``key``, or ``-1``: equality is VM value equality."""
+        for index, (existing, _value) in enumerate(self.pairs):
+            if existing == key:
+                return index
+        return -1
+
+    def get(self, key: Any) -> Any:
+        index = self.find(key)
+        return _MISSING if index < 0 else self.pairs[index][1]
+
+    def put(self, key: Any, value: Any) -> Any:
+        """Insert or replace; answers the previous value, or ``_MISSING``.
+
+        A replaced entry keeps its position, which is what the reference's dict
+        does and what its printing shows (`{'c': 3, 'a': 9, 'b': 2}`).
+        """
+        index = self.find(key)
+        if index < 0:
+            self.pairs.append((key, value))
+            return _MISSING
+        previous = self.pairs[index][1]
+        self.pairs[index] = (key, value)
+        return previous
+
+    def remove(self, key: Any) -> Any:
+        index = self.find(key)
+        return _MISSING if index < 0 else self.pairs.pop(index)[1]
+
+    def __eq__(self, other: Any) -> bool:
+        """Content equality, and **order does not matter**.
+
+        Measured: the reference keeps a map in a Python dict, and `{1: 10,
+        2: 20} == {2: 20, 1: 10}` is `true` there.  Comparing the pair lists
+        directly would answer `false`, so the pairs are matched up by key.
+        """
+        if not isinstance(other, MapVal) or len(self.pairs) != len(other.pairs):
+            return False
+        for key, value in self.pairs:
+            index = other.find(key)
+            if index < 0 or other.pairs[index][1] != value:
+                return False
+        return True
+
+    __hash__ = None
 
 
 @dataclass
@@ -422,6 +516,51 @@ def _bool(value: Any) -> bool:
     raise VMError(f"expected bool, found {value!r}")
 
 
+def _render_py(value: Any) -> str:
+    """The reference lane's *Python* spelling, which `VecDeque`/`HashMap` print.
+
+    Measured: a deque and a map print through Python's ``repr`` on the reference
+    lane — `VecDeque([0, 1, 2])`, `VecDeque(['a', 'b'])`, `VecDeque([])`,
+    `VecDeque([P(x=1)])`, `{'a': 9}`, `{}`, `{1: True}` — not in the language
+    format a vector uses.  Matching that is the point: a reader comparing the two
+    lanes must see the same text, quirks included (a struct's fields are named
+    with ``=`` here, and a variant *with* a payload becomes a Python tuple).
+    """
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return repr(value)
+    if value is None:
+        return "None"
+    if isinstance(value, EnumVal):
+        if not value.payload:
+            return value.variant
+        inner = ", ".join(_render_py(item) for item in value.payload)
+        if value.ty in {"Option", "Result"}:
+            return f"{value.variant}({inner})"
+        return f"({value.variant}, {inner})"
+    if isinstance(value, StructVal):
+        inner = ", ".join(
+            f"{name}={_render_py(item)}" for name, item in value.fields.items()
+        )
+        return f"{value.ty}({inner})"
+    if isinstance(value, VecVal):
+        return "[" + ", ".join(_render_py(item) for item in value.items) + "]"
+    if isinstance(value, DequeVal):
+        return "VecDeque([" + ", ".join(_render_py(item) for item in value.items) + "])"
+    if isinstance(value, MapVal):
+        return (
+            "{"
+            + ", ".join(
+                f"{_render_py(key)}: {_render_py(item)}" for key, item in value.pairs
+            )
+            + "}"
+        )
+    raise VMError(f"print of a {type(value).__name__} value is not in this phase")
+
+
 def _render(value: Any) -> str:
     """How ``print`` shows a value.
 
@@ -454,6 +593,9 @@ def _render(value: Any) -> str:
         # Measured: the reference prints a vector in *language* format, not as a
         # Python list — `["a", "b"]`, `[true, false]`, `[P { x: 1 }]`, `[]`.
         return "[" + ", ".join(_render_inner(item) for item in value.items) + "]"
+    if isinstance(value, (DequeVal, MapVal)):
+        # The one place the reference does print Python: see `_render_py`.
+        return _render_py(value)
     raise VMError(f"print of a {type(value).__name__} value is not in this phase")
 
 
@@ -526,6 +668,10 @@ def _children(value: Any) -> list[Any]:
         return list(value.payload)
     if isinstance(value, VecVal):
         return list(value.items)
+    if isinstance(value, DequeVal):
+        return list(value.items)
+    if isinstance(value, MapVal):
+        return [item for pair in value.pairs for item in pair]
     if isinstance(value, Cell):
         return [value.value]
     if isinstance(value, ClosureVal):
@@ -986,6 +1132,10 @@ class VM:
         if isinstance(value, VecVal):
             # The reference lane's `len` is Python's, so a vector answers too.
             return len(value.items)
+        if isinstance(value, DequeVal):
+            return len(value.items)
+        if isinstance(value, MapVal):
+            return len(value.pairs)
         raise VMError(f"len of a {type(value).__name__} value is not in phase 1")
 
 
@@ -1261,11 +1411,25 @@ def _vec_last(frame: Frame, vm: VM, instr: Instr) -> None:
     _vec_edge(frame, frame.pop(), "last", lambda items: items[-1])
 
 
+def _seq_items(value: Any, what: str) -> list[Any]:
+    """The list a `for` loop walks: a vector, a deque, or a map's keys.
+
+    `for x in d` and `for k in m` are the same index loop as `for x in v` (see
+    `lower.for_vec`), and the reference lane iterates a map by keys, so the one
+    pair of instructions serves all three.
+    """
+    if isinstance(value, VecVal):
+        return value.items
+    if isinstance(value, DequeVal):
+        return value.items
+    if isinstance(value, MapVal):
+        return [key for key, _value in value.pairs]
+    raise VMError(f"{what} of a {type(value).__name__} value, not a sequence")
+
+
 @op("VEC_LEN")
 def _vec_len(frame: Frame, vm: VM, instr: Instr) -> None:
-    target = frame.pop()
-    _need_vec(target, "len")
-    frame.push(len(target.items))
+    frame.push(len(_seq_items(frame.pop(), "len")))
 
 
 @op("VEC_GET")
@@ -1291,14 +1455,12 @@ def _vec_contains(frame: Frame, vm: VM, instr: Instr) -> None:
 def _vec_index(frame: Frame, vm: VM, instr: Instr) -> None:
     index = frame.pop()
     target = frame.pop()
-    _need_vec(target, "indexing")
+    items = _seq_items(target, "indexing")
     if not isinstance(index, int):
-        raise VMError(f"index of a vector with a {type(index).__name__}")
-    if index < 0 or index >= len(target.items):
-        raise VMError(
-            f"index {index} out of bounds for a vector of {len(target.items)}"
-        )
-    frame.push(target.items[index])
+        raise VMError(f"index of a sequence with a {type(index).__name__}")
+    if index < 0 or index >= len(items):
+        raise VMError(f"index {index} out of bounds for a sequence of {len(items)}")
+    frame.push(items[index])
 
 
 @op("VEC_CLONE")
@@ -1313,6 +1475,200 @@ def _vec_clone(frame: Frame, vm: VM, instr: Instr) -> None:
 def _need_vec(value: Any, what: str) -> None:
     if not isinstance(value, VecVal):
         raise VMError(f"{what} of a {type(value).__name__} value, not a vector")
+
+
+# ---------------------------------------------------------------------------
+# VecDeque and HashMap (phase 11)
+# ---------------------------------------------------------------------------
+
+
+@op("ALLOC_DEQUE")
+def _alloc_deque(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`VecDeque::new()`."""
+    frame.push(vm.heap.alloc(DequeVal(items=[], elem=instr.arg or "")))
+
+
+@op("ALLOC_MAP")
+def _alloc_map(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`HashMap::new()`."""
+    key, value = instr.arg or ("", "")
+    frame.push(vm.heap.alloc(MapVal(pairs=[], key=key, value=value)))
+
+
+def _need_deque(value: Any, what: str) -> None:
+    if not isinstance(value, DequeVal):
+        raise VMError(f"{what} of a {type(value).__name__} value, not a deque")
+
+
+def _need_map(value: Any, what: str) -> None:
+    if not isinstance(value, MapVal):
+        raise VMError(f"{what} of a {type(value).__name__} value, not a map")
+
+
+def _some(value: Any) -> EnumVal:
+    """An `Option<T>` answer: `Some(value)`, or `None` for the missing marker."""
+    if value is _MISSING:
+        return EnumVal("Option", "None", ())
+    return EnumVal("Option", "Some", (value,))
+
+
+@op("DQ_PUSH_BACK")
+def _dq_push_back(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    target = frame.pop()
+    _need_deque(target, "push_back")
+    target.items.append(value)
+    frame.push(None)
+
+
+@op("DQ_PUSH_FRONT")
+def _dq_push_front(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    target = frame.pop()
+    _need_deque(target, "push_front")
+    target.items.insert(0, value)
+    frame.push(None)
+
+
+@op("DQ_POP_FRONT")
+def _dq_pop_front(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_deque(target, "pop_front")
+    frame.push(_some(target.items.pop(0) if target.items else _MISSING))
+
+
+@op("DQ_POP_BACK")
+def _dq_pop_back(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_deque(target, "pop_back")
+    frame.push(_some(target.items.pop() if target.items else _MISSING))
+
+
+def _dq_edge(frame: Frame, which: str, first: bool) -> None:
+    target = frame.pop()
+    _need_deque(target, which)
+    if not target.items:
+        frame.push(EnumVal("Option", "None", ()))
+    else:
+        frame.push(EnumVal("Option", "Some", (target.items[0 if first else -1],)))
+
+
+@op("DQ_FRONT")
+def _dq_front(frame: Frame, vm: VM, instr: Instr) -> None:
+    _dq_edge(frame, "front", True)
+
+
+@op("DQ_BACK")
+def _dq_back(frame: Frame, vm: VM, instr: Instr) -> None:
+    _dq_edge(frame, "back", False)
+
+
+@op("DQ_GET")
+def _dq_get(frame: Frame, vm: VM, instr: Instr) -> None:
+    index = frame.pop()
+    target = frame.pop()
+    _need_deque(target, "get")
+    if not isinstance(index, int) or index < 0 or index >= len(target.items):
+        frame.push(EnumVal("Option", "None", ()))
+        return
+    frame.push(EnumVal("Option", "Some", (target.items[index],)))
+
+
+@op("DQ_CONTAINS")
+def _dq_contains(frame: Frame, vm: VM, instr: Instr) -> None:
+    value = frame.pop()
+    target = frame.pop()
+    _need_deque(target, "contains")
+    frame.push(value in target.items)
+
+
+@op("DQ_CLONE")
+def _dq_clone(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_deque(target, "clone")
+    frame.push(vm.heap.alloc(DequeVal(items=list(target.items), elem=target.elem)))
+
+
+@op("DQ_LEN")
+def _dq_len(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_deque(target, "len")
+    frame.push(len(target.items))
+
+
+@op("HASH_INSERT")
+def _hash_insert(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`m.insert(k, v)` answers the *old* value as an `Option`."""
+    value = frame.pop()
+    key = frame.pop()
+    target = frame.pop()
+    _need_map(target, "insert")
+    frame.push(_some(target.put(key, value)))
+
+
+@op("HASH_GET")
+def _hash_get(frame: Frame, vm: VM, instr: Instr) -> None:
+    key = frame.pop()
+    target = frame.pop()
+    _need_map(target, "get")
+    frame.push(_some(target.get(key)))
+
+
+@op("HASH_REMOVE")
+def _hash_remove(frame: Frame, vm: VM, instr: Instr) -> None:
+    key = frame.pop()
+    target = frame.pop()
+    _need_map(target, "remove")
+    frame.push(_some(target.remove(key)))
+
+
+@op("HASH_CONTAINS")
+def _hash_contains(frame: Frame, vm: VM, instr: Instr) -> None:
+    key = frame.pop()
+    target = frame.pop()
+    _need_map(target, "contains_key")
+    frame.push(target.find(key) >= 0)
+
+
+@op("HASH_LEN")
+def _hash_len(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_map(target, "len")
+    frame.push(len(target.pairs))
+
+
+@op("HASH_KEYS")
+def _hash_keys(frame: Frame, vm: VM, instr: Instr) -> None:
+    """`keys()` is a `Vec<K>`: measured, it prints in *language* format."""
+    target = frame.pop()
+    _need_map(target, "keys")
+    frame.push(
+        vm.heap.alloc(
+            VecVal(items=[key for key, _value in target.pairs], elem=target.key)
+        )
+    )
+
+
+@op("HASH_VALUES")
+def _hash_values(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_map(target, "values")
+    frame.push(
+        vm.heap.alloc(
+            VecVal(items=[item for _key, item in target.pairs], elem=target.value)
+        )
+    )
+
+
+@op("HASH_CLONE")
+def _hash_clone(frame: Frame, vm: VM, instr: Instr) -> None:
+    target = frame.pop()
+    _need_map(target, "clone")
+    frame.push(
+        vm.heap.alloc(
+            MapVal(pairs=list(target.pairs), key=target.key, value=target.value)
+        )
+    )
 
 
 @op("PUSH_DEFER")

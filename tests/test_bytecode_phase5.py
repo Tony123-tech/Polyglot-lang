@@ -123,6 +123,22 @@ CORPUS = {
         "  len(a)\n"
         "}"
     ),
+    "containers": (
+        "fn main() -> i64 {\n"
+        "  let mut d: VecDeque<i64> = VecDeque::new();\n"
+        "  d.push_back(1); d.push_front(0);\n"
+        "  let a = d.pop_back();\n"
+        "  let b = d.front();\n"
+        "  let n = d.len();\n"
+        "  let mut m: HashMap<i64, i64> = HashMap::new();\n"
+        "  m.insert(1, 2);\n"
+        "  let g = m.get(1);\n"
+        "  let has = m.contains_key(2);\n"
+        "  let ks = m.keys();\n"
+        "  m.remove(1);\n"
+        "  n + len(ks)\n"
+        "}"
+    ),
     "host": (
         "fn main() -> i64 {\n"
         "  let f = __time_now_ms;\n"

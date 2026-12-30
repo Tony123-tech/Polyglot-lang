@@ -35,6 +35,14 @@ becomes ``CALL_HOST`` and the callable is looked up in the VM's host table
 the table is refused by name, and a bare host name used as a value becomes
 ``LOAD_HOST`` (the reference lane allows ``let f = __time_now_ms;``).
 
+Phase 11 adds the two containers: `VecDeque<T>` (`push_back`/`push_front`/
+`pop_front`/`pop_back`/`front`/`back`/`len`/`get`/`contains`/`clone`, indexing
+and `for`) and `HashMap<K, V>` (`insert`/`get`/`remove`/`len`/`contains_key`/
+`keys`/`values`/`clone`, `for` over the keys).  Both were measured first: they
+print through Python's ``repr`` (not the language format a `Vec` uses), a deque
+compares by identity and a map by contents ignoring order, and `get` is
+bounds-checked from zero.  Phase 10 added `format!` with a literal template.
+
 Phase 5 adds no constructs: it is the VM's TRACE_LABEL support
 (:mod:`bytecode.trace`), which reads labels off the instructions that run, so
 nothing in this file changes for it.  The phase number still moves, because the
@@ -109,6 +117,93 @@ _VEC_OPS = {
 }
 
 
+#: Methods this phase implements on a `VecDeque<T>`.  As with a vector, any
+#: other name is refused by name instead of answered wrongly.
+DEQUE_METHODS: dict[str, int] = {
+    "push_back": 1,
+    "push_front": 1,
+    "pop_front": 0,
+    "pop_back": 0,
+    "front": 0,
+    "back": 0,
+    "len": 0,
+    "get": 1,
+    "contains": 1,
+    "clone": 0,
+}
+
+_DEQUE_OPS = {
+    "push_back": "DQ_PUSH_BACK",
+    "push_front": "DQ_PUSH_FRONT",
+    "pop_front": "DQ_POP_FRONT",
+    "pop_back": "DQ_POP_BACK",
+    "front": "DQ_FRONT",
+    "back": "DQ_BACK",
+    "len": "DQ_LEN",
+    "get": "DQ_GET",
+    "contains": "DQ_CONTAINS",
+    "clone": "DQ_CLONE",
+}
+
+#: Methods this phase implements on a `HashMap<K, V>`.
+MAP_METHODS: dict[str, int] = {
+    "insert": 2,
+    "get": 1,
+    "remove": 1,
+    "len": 0,
+    "contains_key": 1,
+    "keys": 0,
+    "values": 0,
+    "clone": 0,
+}
+
+_MAP_OPS = {
+    "insert": "HASH_INSERT",
+    "get": "HASH_GET",
+    "remove": "HASH_REMOVE",
+    "len": "HASH_LEN",
+    "contains_key": "HASH_CONTAINS",
+    "keys": "HASH_KEYS",
+    "values": "HASH_VALUES",
+    "clone": "HASH_CLONE",
+}
+
+
+def _generic_args(ty: Any) -> list[str]:
+    """The type arguments as source spelled them: `HashMap<String, i64>` gives
+    ``["String", "i64"]``.
+
+    The shared IR keeps the whole spelling in ``Ty.name`` with ``args`` empty,
+    so the arguments are read back out of the text.  Nested generics are split
+    at depth 0 only, which is what makes `Vec<Option<i64>>` one argument.
+    """
+    name = getattr(ty, "name", "") or ""
+    if "<" not in name or ">" not in name:
+        return []
+    inner = name[name.index("<") + 1 : name.rindex(">")]
+    parts: list[str] = []
+    depth = 0
+    current = ""
+    for char in inner:
+        if char == "," and depth == 0:
+            parts.append(current.strip())
+            current = ""
+            continue
+        if char == "<":
+            depth += 1
+        elif char == ">":
+            depth -= 1
+        current += char
+    parts.append(current.strip())
+    return parts
+
+
+def _container_kind(ty: Any) -> str:
+    """``"deque"``, ``"map"``, or ``""`` — which container a declared type is."""
+    name = getattr(ty, "name", "") or ""
+    return {"VecDeque": "deque", "HashMap": "map"}.get(name.split("<", 1)[0], "")
+
+
 def _is_vec_type(ty: Any) -> bool:
     """A value this backend gives the sequence operations.
 
@@ -118,6 +213,28 @@ def _is_vec_type(ty: Any) -> bool:
     refused.
     """
     return ty is not None and getattr(ty, "kind", "") in {"vec", "arr"}
+
+
+def _iter_kind(node: Any) -> str:
+    """``"vec"``/``"deque"``/``"map"``/``""`` — what a `for` walks.
+
+    The type pass does not model `VecDeque::clone` / `HashMap::clone` (their
+    result type arrives as ``?``), so a `for` over `d.clone()` is recognised by
+    looking through the clone at the receiver.  Reading the element off the
+    receiver type is also what keeps this from guessing: no clone, no answer.
+    """
+    for _ in range(8):  # a clone chain deeper than this is not a program
+        ty = node.ty
+        if _is_vec_type(ty):
+            return "vec"
+        kind = _container_kind(ty)
+        if kind:
+            return kind
+        if isinstance(node, irl.EMethod) and node.method == "clone":
+            node = node.receiver
+            continue
+        return ""
+    return ""
 
 
 def _is_iterator_type(ty: Any) -> bool:
@@ -1134,11 +1251,14 @@ class _FnLowerer:
         if _is_iterator_type(expr.iter.ty):
             self.for_generator(expr)
             return
-        if _is_vec_type(expr.iter.ty):
+        if _iter_kind(expr.iter):
+            # `for x in d` and `for k in m` reuse the vector index loop; the
+            # reference lane walks a map by keys, which `VEC_INDEX` answers.
             self.for_vec(expr)
             return
         raise BytecodeUnsupportedError(
-            "a `for` over anything but an integer range, a generator or a vector",
+            "a `for` over anything but an integer range, a generator, a vector, "
+            "a deque or a map",
             where=self._where(expr),
         )
 
@@ -1280,6 +1400,19 @@ class _FnLowerer:
         args = list(expr.args)
         if isinstance(callee, irl.EPath):
             segments = list(callee.segments)
+            if segments in (["VecDeque", "new"], ["HashMap", "new"]):
+                if args:
+                    raise BytecodeUnsupportedError(
+                        f"`{'::'.join(segments)}` with arguments",
+                        where=self._where(expr),
+                    )
+                if segments[0] == "VecDeque":
+                    elem = (_generic_args(expr.ty) or [""])[0]
+                    self.emit("ALLOC_DEQUE", elem, line=expr.loc.line)
+                    return
+                key, value = (_generic_args(expr.ty) + ["", ""])[:2]
+                self.emit("ALLOC_MAP", (key, value), line=expr.loc.line)
+                return
             if segments == ["Vec", "new"]:
                 if args:
                     raise BytecodeUnsupportedError(
@@ -1419,7 +1552,11 @@ class _FnLowerer:
         return args[0].name or args[0].kind if args else ""
 
     def index_expr(self, expr: irl.EIndex) -> None:
-        if not _is_vec_type(expr.receiver.ty):
+        if not _is_vec_type(expr.receiver.ty) and _container_kind(
+            expr.receiver.ty
+        ) != "deque":
+            # A map is indexed by key through `get`, not by position; the
+            # reference lane does not offer `m[0]` either.
             raise BytecodeUnsupportedError(
                 "index expression", where=self._where(expr)
             )
@@ -1447,6 +1584,35 @@ class _FnLowerer:
         for arg in expr.args:
             self.expr(arg)
         self.emit(_VEC_OPS[expr.method], line=expr.loc.line)
+
+    def container_method(
+        self,
+        expr: irl.EMethod,
+        owner: str,
+        table: dict[str, int],
+        ops: dict[str, str],
+    ) -> None:
+        """`d.push_back(x)`, `m.insert(k, v)` — one shape for both containers.
+
+        The receiver is pushed first and the arguments after it, the order the
+        handlers pop in (`_hash_insert` pops the value, then the key, then the
+        map).  A name outside the table is refused with the container's own
+        spelling so the message says which type was asked for.
+        """
+        arity = table.get(expr.method)
+        if arity is None:
+            raise BytecodeUnsupportedError(
+                f"`{expr.method}` on {owner}", where=self._where(expr)
+            )
+        if len(expr.args) != arity:
+            raise BytecodeUnsupportedError(
+                f"`{expr.method}` with {len(expr.args)} argument(s) on {owner}",
+                where=self._where(expr),
+            )
+        self.expr(expr.receiver)
+        for arg in expr.args:
+            self.expr(arg)
+        self.emit(ops[expr.method], line=expr.loc.line)
 
     def for_vec(self, expr: irl.EFor) -> None:
         """`for x in v`: an index loop over a vector held in a slot.
@@ -1520,6 +1686,13 @@ class _FnLowerer:
             )
         if _is_vec_type(receiver_ty):
             self.vec_method(expr)
+            return
+        container = _container_kind(receiver_ty)
+        if container == "deque":
+            self.container_method(expr, "a VecDeque", DEQUE_METHODS, _DEQUE_OPS)
+            return
+        if container == "map":
+            self.container_method(expr, "a HashMap", MAP_METHODS, _MAP_OPS)
             return
         fields = self.program.structs.get(owner) if owner else None
         if fields is not None and expr.method in fields:
