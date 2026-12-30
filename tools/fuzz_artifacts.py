@@ -369,12 +369,18 @@ def source_digest(text: str) -> str:
     normalized = "\n".join(line.rstrip() for line in text.strip().splitlines())
     return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
 
+
 def semantic_fingerprint(text: str) -> str:
     """A fingerprint that ignores comments and normalises whitespace.
 
     Two programs that differ only in comments, blank lines or spacing are the
     same program for corpus purposes: keeping both wastes a file read on every
     later run and gives the mutator the same starting point twice.
+
+    Spacing *inside* a literal is not spacing: `"a  b"` and `"a b"` are two
+    different programs, and so are `'\n'` and `' n'`. The normalisation
+    therefore stops at the quote, which is why it is a second scan over the
+    stripped text instead of `" ".join(text.split())`.
     """
     if not isinstance(text, str):
         text = str(text)
@@ -419,8 +425,49 @@ def semantic_fingerprint(text: str) -> str:
             continue
         out.append(ch)
         i += 1
-    normalized = " ".join("".join(out).split())
+    normalized = _collapse_outside_literals("".join(out))
     return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def _collapse_outside_literals(text: str) -> str:
+    """Collapse runs of whitespace to one space, except inside a literal.
+
+    Inverts the literal rule of `semantic_fingerprint` on purpose: that pass
+    keeps literals whole so this one can see where they end.
+    """
+    pieces: list[str] = []
+    index = 0
+    pending_space = False
+    length = len(text)
+    while index < length:
+        character = text[index]
+        if character in {'"', "'"}:
+            if pending_space and pieces:
+                pieces.append(" ")
+            pending_space = False
+            quote = character
+            start = index
+            index += 1
+            while index < length:
+                if text[index] == "\\" and index + 1 < length:
+                    index += 2
+                    continue
+                closing = text[index]
+                index += 1
+                if closing == quote:
+                    break
+            pieces.append(text[start:index])
+            continue
+        if character.isspace():
+            pending_space = True
+            index += 1
+            continue
+        if pending_space and pieces:
+            pieces.append(" ")
+        pending_space = False
+        pieces.append(character)
+        index += 1
+    return "".join(pieces)
 
 
 def _directory_size(directory: Path) -> int:
@@ -546,8 +593,8 @@ __all__ = [
     "prune_duplicates",
     "redact",
     "redact_text",
-    "slug",
     "semantic_fingerprint",
+    "slug",
     "source_digest",
     "trim_artifacts",
     "write_case",

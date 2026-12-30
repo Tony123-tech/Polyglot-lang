@@ -135,6 +135,12 @@ def test_generate_missing_cases_writes_only_valid_samples(tmp_path, capsys) -> N
     class _Guide:
         targets: ClassVar[list[str]] = ["python:expr_binary", "ir:Expr"]
         hits: ClassVar[list[str]] = []
+        # A real `Guide` carries the counters a run is folded into. The stub
+        # needs them now that the wrap templates let the generator reach a
+        # label: without them `merge_hits` fails on the stub rather than on
+        # anything the generator did.
+        cases: ClassVar[int] = 0
+        runs: ClassVar[int] = 0
 
         @property
         def uncovered(self):

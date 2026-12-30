@@ -38,3 +38,13 @@ Date: 2026-12-30
 - Deduplicated by semantic fingerprint (`fuzz_artifacts.semantic_fingerprint`).
 - Pruned invalid/unparseable seeds.
 - Added fuzz seeds for narrow integers, f32/f64, and char constructs.
+
+## Follow-up: the fingerprint kept literal whitespace
+
+The first `semantic_fingerprint` normalised whitespace over the finished text,
+which flattened the inside of every literal as well: a seed printing `"a  b"`
+and one printing `"a b"` produced the same fingerprint, and `prune_duplicates`
+deleted one of them. The normalisation now stops at the quote
+(`_collapse_outside_literals`), and four tests pin the behaviour: layout and
+comments collapse to one seed, `"a  b"` and `"a b"` stay two, `'\n'` and `' n'`
+stay two, and a `//` inside a string is data rather than a comment.

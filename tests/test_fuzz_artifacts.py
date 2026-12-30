@@ -160,3 +160,72 @@ def test_a_kind_name_survives_a_host_whose_flags_are_words(monkeypatch) -> None:
     # A value that only looks like a secret is still removed.
     monkeypatch.setenv("API_KEY", "sk-live-0f3a9c")
     assert fuzz_artifacts.redact_text("key sk-live-0f3a9c") == "key <redacted-env>"
+
+
+def test_the_fingerprint_ignores_layout_and_comments():
+    """Two seeds that differ by a comment or a line break are one seed."""
+    plain = "fn main() -> i64 {\n    let a = 1 + 2;\n    a\n}\n"
+    noisy = (
+        "fn main() -> i64 {\n"
+        "    // the same seed, with a note\n"
+        "    /* and a /* nested */ block */\n"
+        "    let a = 1  +  2;\n"
+        "\n"
+        "    a\n"
+        "}\n"
+    )
+    assert fuzz_artifacts.semantic_fingerprint(plain) == (
+        fuzz_artifacts.semantic_fingerprint(noisy)
+    )
+
+
+def test_the_fingerprint_keeps_the_space_inside_a_literal():
+    """`"a  b"` and `"a b"` are different programs, and must stay two seeds.
+
+    The first version normalised whitespace over the finished text, which
+    flattened the inside of every literal: a seed that printed `"a  b"` and one
+    that printed `"a b"` collided, and the prune deleted one of them.
+    """
+    doubled = 'fn main() {\n    let s = "a  b";\n}\n'
+    single = 'fn main() {\n    let s = "a b";\n}\n'
+    assert fuzz_artifacts.semantic_fingerprint(doubled) != (
+        fuzz_artifacts.semantic_fingerprint(single)
+    )
+
+
+def test_the_fingerprint_keeps_an_escaped_char_apart_from_a_space():
+    """`'\n'` is one char, `' n'` is not even a valid literal: do not collide."""
+    escaped = "fn main() {\n    let d = '\\n';\n}\n"
+    spaced = "fn main() {\n    let d = ' n';\n}\n"
+    assert fuzz_artifacts.semantic_fingerprint(escaped) != (
+        fuzz_artifacts.semantic_fingerprint(spaced)
+    )
+
+
+def test_the_fingerprint_does_not_read_a_comment_inside_a_string():
+    """`//` in a quoted string is data, and stripping it changes the program."""
+    quoted = 'fn main() {\n    let s = "// not a comment";\n    1\n}\n'
+    collapsed = 'fn main() {\n    let s = "// not a comment";   1\n}\n'
+    stripped = 'fn main() {\n    let s = "";\n    1\n}\n'
+    assert fuzz_artifacts.semantic_fingerprint(quoted) == (
+        fuzz_artifacts.semantic_fingerprint(collapsed)
+    )
+    assert fuzz_artifacts.semantic_fingerprint(quoted) != (
+        fuzz_artifacts.semantic_fingerprint(stripped)
+    )
+
+
+def test_prune_keeps_seeds_that_differ_only_inside_a_literal(tmp_path) -> None:
+    """The regression the fingerprint exists to avoid: a distinct seed deleted."""
+    (tmp_path / "a.poly").write_text(
+        'fn main() {\n    let s = "a  b";\n}\n', encoding="utf-8"
+    )
+    (tmp_path / "b.poly").write_text(
+        'fn main() {\n    let s = "a b";\n}\n', encoding="utf-8"
+    )
+    (tmp_path / "c.poly").write_text(
+        'fn main() {\n    // same as b\n    let s = "a b";\n}\n', encoding="utf-8"
+    )
+    removed = fuzz_artifacts.prune_duplicates(tmp_path)
+    assert removed == 1
+    assert sorted(path.name for path in tmp_path.glob("*.poly")) == ["a.poly", "b.poly"]
