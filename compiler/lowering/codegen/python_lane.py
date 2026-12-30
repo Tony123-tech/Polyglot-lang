@@ -183,6 +183,19 @@ def _pl_intersperse(sep, seq):
     return out
 
 
+def _pl_wrap(value, bits, signed):
+    """Reduce an integer to a declared width, the way a machine register does.
+
+    Python integers are arbitrary precision, so a lane that leaves `i8 + 1` as
+    128 disagrees with C and Zig, which wrap to -128.  This is the one place
+    that reduction happens, keyed by the width the IR carries.
+    """
+    value &= (1 << bits) - 1
+    if signed and value >> (bits - 1):
+        value -= 1 << bits
+    return value
+
+
 def _pl_div(left, right):
     """Rust integer `/`: truncate toward zero, not Python's floor."""
     if isinstance(left, float) or isinstance(right, float):
@@ -518,6 +531,19 @@ def _pl_try_result(container):
     return container.value
 
 
+def _pl_exit_err(value):
+    """A written-out `return Err(..)`: an error exit, so `errdefer` runs.
+
+    The reference runs a function's `errdefer` whenever it leaves with an Err,
+    and `?` is not the only way out -- `Err("bad")` in tail position is the
+    other one. Raising `_pl_Propagate` puts that exit on the single path the
+    handler already owns, rather than copying the cleanup into every return.
+    """
+    if isinstance(value, _pl_Res) and not value._ok:
+        raise _pl_Propagate(value.value, False)
+    return value
+
+
 def _pl_assert(condition, message):
     if not condition:
         raise AssertionError(message)
@@ -610,7 +636,7 @@ class PythonLane(Lane):
         # Set while emitting a function body: whether it reached a `yield`.
         self.suspends = False
         self.defer_stmts: list[list[irl.Stmt]] = []
-        self.err_defer_stmts: list[list[irl.Stmt]] = []
+        self.fn_err_defers: list[irl.Stmt] = []
         self.loop_stack: list[dict[str, object]] = []
         self.struct_fields: dict[str, list[str]] = {}
         self.enum_variants: dict[str, list[str]] = {}
@@ -826,7 +852,12 @@ class PythonLane(Lane):
             raise self.refuse(fn, "a bodyless declaration is a foreign import")
         self.fn = fn
         self.defer_stmts = []
-        self.err_defer_stmts = []
+        # `errdefer` is function-scoped, the way the reference runs it: the
+        # handler below emits these, and a marker inside a nested block is not
+        # a second chance at cleanup -- `if flag { errdefer .. }` stays inert.
+        self.fn_err_defers = [
+            stmt for stmt in fn.body.stmts if isinstance(stmt, irl.SErrDefer)
+        ]
         self.scopes = [
             {
                 p.name: (p.mutable, p.name, getattr(p.ty, "text", None))
@@ -852,7 +883,11 @@ class PythonLane(Lane):
                 self.block_stmts(fn.body, tail=False)
                 if fn.body.tail is not None:
                     if self.returns_a_value(fn):
-                        self.out.line(f"return {self.expr(fn.body.tail)}")
+                        ret = fn.ret.ty if fn.ret is not None else None
+                        value = self.exit_wrapped(
+                            self.wrap_to(ret, self.expr(fn.body.tail))
+                        )
+                        self.out.line(f"return {value}")
                     else:
                         # A block's last expression without a `;` is its tail.
                         # In a unit function that tail still runs — a trailing
@@ -897,14 +932,12 @@ class PythonLane(Lane):
         ``block.tail`` itself and passes ``tail=False``; otherwise the tail
         would be emitted twice.
         """
-        saved = (list(self.defer_stmts), list(self.err_defer_stmts))
+        saved = list(self.defer_stmts)
         self.scopes.append({})
         self.defer_stmts.append([])
-        self.err_defer_stmts.append([])
         defers = self.defer_stmts[-1]
-        errdefers = self.err_defer_stmts[-1]
         if block.stmts:
-            self.defer_scan(block.stmts, defers, errdefers)
+            self.defer_scan(block.stmts, defers)
         shadowed = self.shadowed_bindings(block)
         saved_shadow = [(name, self.shadow_name(name)) for name in shadowed]
         slot_map = {name: slot for name, slot in saved_shadow}
@@ -921,10 +954,11 @@ class PythonLane(Lane):
             self.block_body(block, tail=tail, defers=defers)
         self.shadow_slot_stack.pop()
         self.scopes.pop()
-        self.defer_stmts.pop()
-        self.err_defer_stmts.pop()
-        self.defer_stmts.extend(saved[0])
-        self.err_defer_stmts.extend(saved[1])
+        # Restore by assignment, not `pop()` then `extend(saved)`: the extend
+        # re-added every frame this block inherited, so each nesting level
+        # doubled the inherited defers -- which is how one block-bodied
+        # `errdefer` ended up with two copies in the frame it lived in.
+        self.defer_stmts[:] = saved
 
     def shadowed_bindings(self, block: irl.Block) -> list[str]:
         """Bindings this block introduces that another live scope already owns.
@@ -980,21 +1014,20 @@ class PythonLane(Lane):
         """
         mark = self.out.mark()
         for stmt in block.stmts:
-            if not isinstance(stmt, irl.SDefer):
+            # Both markers are emitted by their owner -- `defer` by the
+            # enclosing `try`/`finally`, `errdefer` by the error handler -- and
+            # never in the suite, where they would also run on a clean exit.
+            if not isinstance(stmt, (irl.SDefer, irl.SErrDefer)):
                 self.stmt(stmt)
         if tail and block.tail is not None:
             self.stmt_expr(block.tail)
         if self.out.since(mark) == 0:
             self.out.line("pass")
 
-    def defer_scan(self, stmts, defers, errdefers) -> None:
+    def defer_scan(self, stmts, defers) -> None:
         for stmt in stmts:
             if isinstance(stmt, irl.SDefer):
                 defers.append(stmt)
-            elif isinstance(stmt, irl.SErrDefer):
-                errdefers.append(stmt)
-        if errdefers:
-            self.err_defer_stmts[-1].extend(errdefers)
 
     def defer_body(self, stmt: irl.SDefer | irl.SErrDefer) -> None:
         """Emit the body of a `defer`/`errdefer`, never the marker itself."""
@@ -1006,9 +1039,26 @@ class PythonLane(Lane):
             self.out.line(code)
 
     def err_defers(self) -> None:
-        for frame in reversed(self.err_defer_stmts):
-            for stmt in reversed(frame):
-                self.defer_body(stmt)
+        """Emit the function's `errdefer` bodies, innermost declaration last.
+
+        Only the ones written directly in the function body run: the reference
+        answers nothing for an `errdefer` a nested block owns, because the block
+        is gone by the time the function returns its Err.
+        """
+        for stmt in reversed(self.fn_err_defers):
+            self.defer_body(stmt)
+
+    def exit_wrapped(self, code: str) -> str:
+        """Send a written-out `return` through the error-exit helper.
+
+        A function with an `errdefer` has to notice a `return Err(..)`, not just
+        a `?`: `_pl_exit_err` raises `_pl_Propagate` for an Err value so the
+        handler runs the cleanup, and passes an Ok straight through. Functions
+        with no `errdefer` keep the plain `return`, which is most of them.
+        """
+        if not self.fn_err_defers:
+            return code
+        return f"_pl_exit_err({code})"
 
     def stmt(self, stmt: irl.Stmt) -> None:
         if isinstance(stmt, irl.SLet):
@@ -1080,7 +1130,8 @@ class PythonLane(Lane):
             )
         if stmt.value is None:
             raise self.refuse(stmt, "a binding without a value")
-        code = self.expr(stmt.value)
+        declared = stmt.ty.ty if getattr(stmt, "ty", None) is not None else None
+        code = self.wrap_to(declared, self.expr(stmt.value))
         if stmt.else_block is not None:
             cond, binds = self.pattern_bind(stmt.pattern, self.materialise(code))
             self.out.line(f"if not ({cond}):")
@@ -1401,7 +1452,11 @@ class PythonLane(Lane):
             return self.expr_binary(expr)
         if kind is irl.EAssign:
             self.check_assignable(expr.target, expr)
-            value_code = self.expr(expr.value)
+            # Only a name owns its width: the reference lane wraps what it
+            # binds and what it assigns to a name, and leaves a field or an
+            # element (`c.level = 300`, `v[0] = 300`) exactly as written.
+            owned = expr.target.ty if isinstance(expr.target, irl.EVar) else None
+            value_code = self.wrap_to(owned, self.expr(expr.value))
             target_code = self.expr(expr.target)
             if isinstance(expr.target, irl.EVar) and self._is_usize_binding(
                 expr.target.name
@@ -1420,7 +1475,8 @@ class PythonLane(Lane):
             op = expr.op.rstrip("=")
             target_code = self.expr(expr.target)
             value_code = self.expr(expr.value)
-            result_code = f"{target_code} {op} {value_code}"
+            owned = expr.target.ty if isinstance(expr.target, irl.EVar) else None
+            result_code = self.wrap_to(owned, f"{target_code} {op} {value_code}")
             if isinstance(expr.target, irl.EVar) and self._is_usize_binding(
                 expr.target.name
             ):
@@ -1461,7 +1517,9 @@ class PythonLane(Lane):
         if kind is irl.EReturn:
             if expr.value is None:
                 return "return"
-            return f"return {self.expr(expr.value)}"
+            ret = self.fn.ret.ty if self.fn is not None and self.fn.ret else None
+            value = self.exit_wrapped(self.wrap_to(ret, self.expr(expr.value)))
+            return f"return {value}"
         if kind is irl.EBreak:
             return self.expr_break(expr)
         if kind is irl.EContinue:
@@ -1923,6 +1981,26 @@ class PythonLane(Lane):
         return tmp
 
     def expr_binary(self, expr: irl.EBinary) -> str:
+        code = self.binary_code(expr)
+        return self.wrapped(expr, code)
+
+    def wrapped(self, expr: irl.Expr, code: str) -> str:
+        """Apply the wrap a narrow integer result needs, if it needs one."""
+        return self.wrap_to(expr.ty, code)
+
+    def wrap_to(self, ty: Ty | None, code: str) -> str:
+        """Reduce a value to the width `ty` declares, if it declares one.
+
+        A narrow type owns its value on every path in: the binding, an
+        assignment, and a `return`. The reference lane does the same, so
+        `let a: i8 = 200` answers -56 here too.
+        """
+        if ty is None or not ty.wraps:
+            return code
+        sane = "True" if ty.signed else "False"
+        return f"_pl_wrap({code}, {ty.bits}, {sane})"
+
+    def binary_code(self, expr: irl.EBinary) -> str:
         left = self.expr(expr.left)
         right = self.expr(expr.right)
         op = expr.op

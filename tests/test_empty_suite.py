@@ -158,15 +158,18 @@ def test_an_empty_body_runs_on_both_paths(tmp_path: Path, name: str) -> None:
     assert stdout == expected
 
 
-def test_a_defer_only_block_still_has_a_suite() -> None:
+def test_a_defer_only_block_still_has_a_suite(tmp_path: Path) -> None:
     """The `defer` marker is not a statement, so its block can empty out.
 
-    The reference backend has no `DeferStmt`, so this shape is lane-only.
+    Both Python paths lower it now — the lane to `try`/`finally` and the
+    reference translator to the same shape — so the block is checked on each,
+    and the reference's `finally` is the suite Python needs under the header.
     """
     stdout, stderr, code = _lane(DEFER_ONLY_BLOCK)
     assert stderr == ""
     assert stdout == "1"
     assert "finally:" in code
+    assert _reference(tmp_path, DEFER_ONLY_BLOCK, "defer_only") == "1"
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

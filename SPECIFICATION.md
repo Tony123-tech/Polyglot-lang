@@ -2532,14 +2532,12 @@ Status values: **Pass**, **Partial**, **Fail**, **Blocked (environment)**.
 
 As recorded in this session, under Python 3.14.8:
 
-- `pytest -q`: 6175 passed, 1 skipped, 873 deselected, 7052 collected, 3
+- `pytest -q`: 6534 passed, 5 skipped, 874 deselected, 6557 collected, 3
   `xfail`, one full
-  run on 2026-12-25 at `33f9806` (fifty-three minutes at
-  `-n 2` on a 2-core VM; about ten minutes on an 8-core VM with `cargo`
-  found on `PATH` or under
-  `~/.cargo/bin`; a host without `cargo` skips the 62 `native` cases instead;
-  the one skip on this host is `test_native_payload_enum_is_exposed`, payload
-  enums not exposed as PyO3 classes). The run predates the `std:selenium`
+  run on 2026-12-30 at `5120e25` (thirty-three minutes at
+  `-n auto` on an 8-core VM with `cargo` found on `PATH`; 15 of the 6557
+  fail on that tree, listed under "known reds" below, so the passing count
+  is what the badge states and the gate is not claimed green). The run predates the `std:selenium`
   expansion merged at `961c4c3`: a collect-only recount there selects 6229
   cases (50 more than the run above), and `tests/test_stdlib_selenium.py` on
   this host reports 145 passed,
@@ -2554,8 +2552,8 @@ As recorded in this session, under Python 3.14.8:
   the 23 cases of `std:re` v0.4 (counted repetition, backreferences and the
   group-numbering fix) came after those, and the ten selenium cases in `426caa9`
   after that, and the 29 cases of `std:re` v0.5 (lookahead, fixed-width
-  lookbehind, `\b`/`\B` and `(?#…)`) after those, so this tree selects 6,327
-  cases (7,200 collected);
+  lookbehind, `\b`/`\B` and `(?#…)`) after those, so this tree selects 6,557
+  cases (7,431 collected, 874 deselected);
   the 63 cases generated from the bug
   records (`tests/cases/bug/`) are part of that count: they ran as `xfail` while
   the defect was open and pass once it is fixed. The six records found by
@@ -2564,6 +2562,24 @@ As recorded in this session, under Python 3.14.8:
   landed. The
   separate `-m jit` (95) and `-m integration` (9) suites are deselected by
   default.
+- Known reds on `5120e25`, the run above — 15 of the 6,557, named so the gate is
+  not read as green:
+  `tests/fuzz_properties/test_lane_agreement.py::test_arithmetic_agrees` (the
+  worker is OOM-killed on this host, and the same case is killed at the
+  previous merge base, so it is a host limit rather than a language result);
+  `tests/test_zig_containers.py` (3 cases: `push`/`len`/index, growth past the
+  initial capacity, and per-iteration `deinit` in a local scope);
+  `tests/test_std_iter_stdlib.py` with `[zig]` (3 cases: the `std:iter` helpers,
+  `chain`/`take`, and `skip`/`enumerate` on that lane);
+  `tests/test_stdlib_path_time.py` (5 native cases, all
+  `error[E004]: \`?\` couldn't convert the error to \`TimeError\`` from the
+  typed `Result` propagation in the Rust-native lane);
+  `tests/test_fast_fuzz.py::test_targeted_seeds_reach_their_missing_ir_labels`
+  and two `tests/test_fuzz_templates.py` cases (the template and seed gates);
+  and `tests/fuzz_properties/test_lane_agreement.py::test_a_generated_program_agrees`,
+  which reports the `defer` ordering divergence tracked in
+  `docs/skipped-items.md` (`defer { total = total + 255; }` before
+  `return total` answers 516 on the lane and 261 in the reference lane).
 - `pytest -q -m "slow and not jit and not integration"`: 750 selected on this
   tree; the run at `e8f7288` reported 742 passed, 5734 deselected, with 5
   skipped and 3 failed. Two of those three native (cargo + pyo3) gaps are

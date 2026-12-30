@@ -41,7 +41,7 @@ import traceback
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -198,6 +198,14 @@ _HITS: set[str] = set()
 _IR_LABELS: set[str] = set()
 _C99_EVERY = 0
 _C99_DIR: Path | None = None
+#: Sample the bytecode VM on one case in this many. The VM is the seventh
+#: backend and lowers the AST on its own, so it is a third opinion and not a
+#: second emitter reading the same IR: what it agrees about is the source.
+_BYTECODE_EVERY = 0
+#: Where the bytecode lane's labels live. They are that backend's own
+#: (`bc:*`), so they are saved to their own file and never merged into the
+#: shared ledger the other lanes compete over.
+BYTECODE_CACHE = BUILD / "coverage-bytecode.json"
 #: Per-lane moving averages of how long a normal case takes, loaded once per
 #: worker. The budgets in `fuzz_timeouts` scale off these, so a host that is
 #: uniformly slow raises its own clock instead of reporting a hang per case.
@@ -362,6 +370,10 @@ class Outcome:
     #: know: a Python lane re-runs as Python, a C timeout has to be re-emitted,
     #: rebuilt and re-run as C. Left empty for every other status.
     suspect_lane: str = ""
+    #: What the bytecode VM made of the same source, when it was sampled. Its
+    #: labels never join `hits`: `bc:*` belongs to that backend alone.
+    bytecode: dict[str, Any] | None = None
+    bytecode_hits: str = ""
 
 
 def _execute(
@@ -800,7 +812,7 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
             lane=lane,
             reference=reference,
         )
-    return _maybe_c99(
+    agreed = _maybe_c99(
         index,
         module,
         lane,
@@ -810,6 +822,19 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         feature,
         mutations,
         observed=lane_seconds,
+    )
+    if agreed.status not in {"agree", "agree_c99"}:
+        # The bytecode sample is only a third opinion: two lanes already
+        # disagree, and a third answer would blur which pair is wrong.
+        return agreed
+    return _maybe_bytecode(
+        index,
+        source,
+        reference,
+        agreed,
+        name=name,
+        feature=feature,
+        mutations=mutations,
     )
 
 
@@ -1166,15 +1191,108 @@ def snapshot(hits: set[str]) -> str:
     return "\x1f".join(sorted(hits))
 
 
+def _maybe_bytecode(
+    index: int,
+    source: str,
+    python_out: dict[str, Any],
+    base: Outcome,
+    *,
+    name: str,
+    feature: str,
+    mutations: tuple[str, ...],
+) -> Outcome:
+    """Sample the bytecode VM and report its own disagreement.
+
+    The third opinion, and a different question from the C99 sample: that one
+    asks whether a second emitter reads the same IR the same way, this one
+    whether a different backend reads the same *source* the same way.
+
+    A program the VM declines by name is `bytecode_skipped`. That is a boundary,
+    not a defect: the refusal carries the phase, so the count measures the
+    subset instead of burying it in false bugs. A VM that prints or raises
+    something else is a candidate against this backend, with the reference left
+    untouched in the report.
+    """
+    if not _BYTECODE_EVERY or index % _BYTECODE_EVERY:
+        return base
+    if python_out["kind"] != "ok":
+        return base
+    from bytecode.fuzz import compare
+
+    expected = python_out["stdout"]
+    if python_out["value"] is not None:
+        expected += f"{python_out['value']}\n"
+    result = compare(source, expected)
+    hits = snapshot(set(result.hits))
+    if result.agrees:
+        return replace(base, bytecode=result.as_dict(), bytecode_hits=hits)
+    if result.skipped:
+        return replace(
+            base,
+            status="bytecode_skipped",
+            bytecode=result.as_dict(),
+            bytecode_hits=hits,
+        )
+    detail = f"{result.detail}"
+    return Outcome(
+        index,
+        "candidate",
+        f"bytecode_{result.kind}",
+        detail,
+        _fingerprint(f"bytecode_{result.kind}", feature, detail),
+        source,
+        name,
+        feature,
+        mutations,
+        lane={
+            "kind": "ok" if result.kind == "stdout_mismatch" else "raise",
+            "stdout": result.stdout,
+            "value": result.value,
+            "detail": result.detail,
+        },
+        reference={
+            "kind": "ok",
+            "stdout": python_out["stdout"],
+            "value": python_out["value"],
+        },
+        bytecode=result.as_dict(),
+        bytecode_hits=hits,
+    )
+
+
 def _run_chunk(
     specs: Sequence[tuple[int, str, str, str, tuple[str, ...]]],
 ) -> list[Outcome]:
     return [_run_case(spec) for spec in specs]
 
 
-def _init_worker(c99_every: int = 0) -> None:
-    global _C99_EVERY, _LANE_BASELINES
+def save_bytecode_ledger(report: Report, path: Path | None = None) -> str:
+    """Save the bytecode lane's labels to that backend's own ledger.
+
+    The shared cache measures the other lanes against one another, so a `bc:*`
+    label must never land there: a label that only the seventh backend can reach
+    would look like coverage the per-lane comparison earned.  The hits are
+    written to ``BYTECODE_CACHE`` -- the same file ``python -m bytecode.trace``
+    reads -- and reported as this backend's numbers alone.
+    """
+    if not report.bytecode_hits:
+        return ""
+    from bytecode.trace import TARGETS, Ledger
+
+    ledger = Ledger(path if path is not None else BYTECODE_CACHE).load()
+    ledger.absorb(report.bytecode_hits)
+    path = ledger.save()
+    covered = len(ledger.hits & set(TARGETS))
+    return (
+        f"bytecode coverage: {covered}/{len(TARGETS)} labels reached "
+        f"(saved to {path})"
+    )
+
+
+def _init_worker(c99_every: int = 0, bytecode_every: int = 0) -> None:
+    global _C99_EVERY, _BYTECODE_EVERY, _LANE_BASELINES
     _C99_EVERY = c99_every
+    _BYTECODE_EVERY = bytecode_every
     # Read once per worker: the budgets are built from the last campaign's
     # timings, and a worker that re-read them per case would reload the file
     # 50 000 times for a number that does not change mid-run.
@@ -1191,6 +1309,11 @@ def _init_worker(c99_every: int = 0) -> None:
         _C99_DIR = Path(tempfile.mkdtemp(prefix="fuzz-c99-"))
     _instrument(driver.LANE_CLASSES["python"].__mro__[-2], PREFIXES)
     _instrument_ir()
+    if bytecode_every:
+        # The same reason as the reference import above: the VM pulls in a
+        # lowerer and a heap, and an alarm that landed inside that import would
+        # leave a half-built module behind for every later sample.
+        import bytecode.fuzz  # noqa: F401
     signal.signal(signal.SIGALRM, _alarm)
 
 
@@ -1243,6 +1366,19 @@ class Report:
         self.parse_errors: Counter[str] = Counter()
         self.elapsed = 0.0
         self.host: dict[str, Any] = {}
+        #: What the bytecode samples came back with, by kind, and the labels
+        #: they reached. Both are kept out of `statuses`/`hits`: a `bc:*` label
+        #: is this backend's coverage and must not count toward another lane's.
+        self.bytecode: Counter[str] = Counter()
+        self.bytecode_hits: set[str] = set()
+
+    def absorb_bytecode(self, outcome: Outcome) -> None:
+        """Record a sampled bytecode verdict without touching the shared sets."""
+        if outcome.bytecode is None:
+            return
+        self.bytecode[str(outcome.bytecode.get("kind", ""))] += 1
+        if outcome.bytecode_hits:
+            self.bytecode_hits.update(outcome.bytecode_hits.split("\x1f"))
 
     def add(self, outcome: Outcome) -> None:
         self.cases += 1
@@ -1369,6 +1505,13 @@ class Report:
             f"before calling them bugs) (expected {sum(self.expected.values())})",
             f"kinds: {', '.join(f'{k}={v}' for k, v in self.kinds.items()) or 'none'}",
         ]
+        if self.bytecode:
+            sampled = sum(self.bytecode.values())
+            detail = ", ".join(f"{k}={v}" for k, v in sorted(self.bytecode.items()))
+            lines.append(
+                f"bytecode: {sampled} sampled ({detail}); "
+                f"{len(self.bytecode_hits)} bc:* labels reached"
+            )
         if fuzz_timeouts.swap_in_use():
             lines.append(
                 f"note: the host was paging ({fuzz_timeouts.swap_fraction():.0%} of "
@@ -1793,6 +1936,7 @@ def run(
     artifacts: Path,
     cache_path: Path,
     c99_every: int = 0,
+    bytecode_every: int = 0,
     minimize: bool = False,
 ) -> Report:
     """Run the budget, merging coverage and writing artifacts.
@@ -1815,7 +1959,9 @@ def run(
     next_progress = started + PROGRESS_SECONDS
     suspects: list[Outcome] = []
     pool = mp.Pool(
-        processes=max(1, workers), initializer=_init_worker, initargs=(c99_every,)
+        processes=max(1, workers),
+        initializer=_init_worker,
+        initargs=(c99_every, bytecode_every),
     )
     try:
         for outcomes in pool.imap_unordered(
@@ -1827,6 +1973,7 @@ def run(
                     continue
                 report.add(outcome)
                 report.absorb_hits(outcome.hits)
+                report.absorb_bytecode(outcome)
             now = time.perf_counter()
             if now >= next_progress:
                 # A run can last an hour with nothing on screen.  The clock is
@@ -1878,6 +2025,8 @@ def evaluate_corpus(
     artifacts: Path | None = None,
     cache_path: Path | None = None,
     c99_every: int = 1,
+    bytecode_every: int = 0,
+    bytecode_cache: Path | None = None,
     minimize: bool = False,
     emit_json: bool = False,
     no_global_record: bool = False,
@@ -1903,6 +2052,7 @@ def evaluate_corpus(
             continue
         try:
             deep = c99_every > 0 and (i % c99_every == 0)
+            sample_bytecode = bytecode_every > 0 and (i % bytecode_every == 0)
             verdict = fuzz_oracles.evaluate(
                 i,
                 src,
@@ -1910,6 +2060,7 @@ def evaluate_corpus(
                 feature="corpus",
                 deep=deep,
                 sanitize=True,
+                bytecode=sample_bytecode,
             )
         except BaseException as error:  # one bad sample must not stop the run
             print(f"runtime_crash: {path}: {error}", file=sys.stderr)
@@ -1940,9 +2091,12 @@ def evaluate_corpus(
             hits=snapshot(set(verdict.hits)),
             lane=vars(verdict.lane) if verdict.lane else None,
             reference=vars(verdict.reference) if verdict.reference else None,
+            bytecode=verdict.extra.get("bytecode"),
+            bytecode_hits=snapshot(set(verdict.extra.get("bytecode_hits", ()))),
         )
         report.add(outcome)
         report.absorb_hits(outcome.hits)
+        report.absorb_bytecode(outcome)
     if total == 0:
         print(f"no .poly files under {corpus_dir}")
         return 1
@@ -1969,6 +2123,9 @@ def evaluate_corpus(
     for label in missing[:20]:
         print(f"  {label}")
     print(f"artifacts: {report_path}")
+    ledger_line = save_bytecode_ledger(report, bytecode_cache)
+    if ledger_line:
+        print(ledger_line)
     if no_global_record:
         print("coverage: not recorded (--no-global-record)")
     if emit_json:
@@ -2267,6 +2424,25 @@ def _main(argv: Sequence[str] | None = None) -> int:
         help="sample the Zig lane on every Nth agreeing case (0 = off)",
     )
     parser.add_argument(
+        "--bytecode-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "sample the bytecode VM on every Nth agreeing case (0 = off); "
+            "programs outside its phase subset are counted as skipped, not bugs"
+        ),
+    )
+    parser.add_argument(
+        "--bytecode-cache",
+        type=Path,
+        default=BYTECODE_CACHE,
+        help=(
+            "ledger for the bytecode lane's labels (default: build/fuzz/coverage-bytecode.json); "
+            "kept apart from --cache, which measures the other lanes"
+        ),
+    )
+    parser.add_argument(
         "--baseline",
         action="store_true",
         help="run the untouched seeds and print a parity table",
@@ -2521,6 +2697,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             artifacts=args.artifacts,
             cache_path=args.cache,
             c99_every=args.c99_every or 1,
+            bytecode_every=args.bytecode_every,
+            bytecode_cache=args.bytecode_cache,
             minimize=args.minimize,
             emit_json=args.json,
             no_global_record=args.no_global_record,
@@ -2546,6 +2724,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         artifacts=args.artifacts,
         cache_path=args.cache,
         c99_every=args.c99_every,
+        bytecode_every=args.bytecode_every,
         minimize=args.minimize,
     )
     allow = _load_allow(args.allow)
@@ -2564,6 +2743,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
     for label in missing[:20]:
         print(f"  {label}")
     print(f"artifacts: {report_path}")
+    ledger_line = save_bytecode_ledger(report, args.bytecode_cache)
+    if ledger_line:
+        print(ledger_line)
     if args.json:
         print(
             json.dumps({"bugs": [item.__dict__ for item in report.bugs]}, default=str)

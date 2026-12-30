@@ -46,6 +46,7 @@ CAPABILITIES = {
 
 _INCLUDES = """#include <errno.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>"""
@@ -711,7 +712,8 @@ class C99Lane(Lane):
                     if code and code != "0":
                         self.out.line(f"{code};")
                 else:
-                    self.out.line(f"return {self.expr(fn.body.tail)};")
+                    tail = self.expr(fn.body.tail)
+                    self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
         self.out.line("}")
         self.out.blank()
 
@@ -737,7 +739,8 @@ class C99Lane(Lane):
                     if code and code != "0":
                         self.out.line(f"{code};")
                 else:
-                    self.out.line(f"return {self.expr(fn.body.tail)};")
+                    tail = self.expr(fn.body.tail)
+                    self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
         self.out.line("}")
         self.out.blank()
 
@@ -859,7 +862,7 @@ class C99Lane(Lane):
                 if stmt.ty is not None and stmt.ty.ty is not None
                 else (stmt.pattern.ty or stmt.value.ty)
             )
-            code = self.value(stmt.value, ty)
+            code = self.wrap_to(ty, self.value(stmt.value, ty))
             local = self.rebind(stmt.pattern.name)
             self.out.line(f"{self.c_type(ty, f'local {local}')} {local} = {code};")
             return
@@ -1016,9 +1019,17 @@ class C99Lane(Lane):
                 return f"(!{operand})"
             return f"({expr.op}{operand})"
         if kind is irl.EAssign:
-            return f"{self.expr(expr.target)} = {self.expr(expr.value)}"
+            owned = expr.target.ty if isinstance(expr.target, irl.EVar) else None
+            return (
+                f"{self.expr(expr.target)} = "
+                f"{self.wrap_to(owned, self.expr(expr.value))}"
+            )
         if kind is irl.ECompoundAssign:
-            return f"{self.expr(expr.target)} {expr.op} {self.expr(expr.value)}"
+            owned = expr.target.ty if isinstance(expr.target, irl.EVar) else None
+            target = self.expr(expr.target)
+            value = self.expr(expr.value)
+            result = f"{target} {expr.op} {value}"
+            return f"{target} = {self.wrap_to(owned, result)}"
         if kind is irl.ECall:
             return self.expr_call(expr)
         if kind is irl.EField:
@@ -1082,7 +1093,7 @@ class C99Lane(Lane):
             # payload type of its own, so without the context it asked for
             # `_pl_res_unknown_err` -- a helper nothing defines, which the C
             # compiler then rejected on the `Result<i64, i64>` function.
-            return f"return {self.value(expr.value, self.ret_ty)}"
+            return f"return {self.wrap_to(self.ret_ty, self.value(expr.value, self.ret_ty))}"
         if kind is irl.EBreak:
             if expr.label is not None:
                 raise self.fail("a labelled break", expr)
@@ -1189,6 +1200,29 @@ class C99Lane(Lane):
         return code
 
     def expr_binary(self, expr: irl.EBinary) -> str:
+        return self.wrapped(expr, self.binary_code(expr))
+
+    def wrapped(self, expr: irl.Expr, code: str) -> str:
+        """Narrow the result to the width the source declared.
+
+        The lane stores every integer in `long long`, so an `i8` sum is only
+        correct once it goes back through `int8_t`, which is what a machine
+        does with the same expression.
+        """
+        return self.wrap_to(expr.ty, code)
+
+    def wrap_to(self, ty: Ty | None, code: str) -> str:
+        """Narrow a value at the width `ty` declares, if it declares one.
+
+        A narrow type owns its value on every path in — the binding, an
+        assignment and a `return` — so `let a: i8 = 200` is -56 on every lane.
+        """
+        if ty is None or not ty.wraps:
+            return code
+        spelling = "int" if ty.signed else "uint"
+        return f"((long long)(({spelling}{ty.bits}_t)({code})))"
+
+    def binary_code(self, expr: irl.EBinary) -> str:
         left = self.expr(expr.left)
         right = self.expr(expr.right)
         op = expr.op

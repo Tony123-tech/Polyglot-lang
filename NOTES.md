@@ -9749,3 +9749,143 @@ from 144 to 173.
 the non-boundary is between `o` and `y`, so the match stops before `y`. And
 `(?<=(ab))c` returns group 1 `"ab"`, because the lookbehind keeps what it
 captured — which is the whole reason sub-programs share the slot vector.
+
+**A block-bodied `errdefer` was a marker the suite also ran.** `fuzz_targets`'
+`errdefer_stmt` seed disagreed with the reference for weeks, and the note on it
+said "the lane runs errdefer on a normal return". Two defects sat behind that
+one symptom. The suite loop skipped `SDefer` and not `SErrDefer`, so the handler
+body was also emitted in statement position: `errdefer { println!("failed"); }`
+then `0` printed `failed` and returned. And `block_stmts` restored its defer
+frames with `pop()` followed by `extend(saved)`, which re-added every frame the
+block inherited — so a *block-bodied* marker, whose body opens one more frame,
+left two copies behind. `err_defers()` reads the frames at handler time, so it
+printed the body twice; a marker with an expression body, which opens no frame,
+was printed once and hid the second defect from the corpus.
+
+**`errdefer` is function-scoped, so it is now emitted from one place.** The
+reference answers nothing for a marker a nested block owns — the block is gone
+by the time the function returns its Err — and it does run the body-level one on
+both error exits. So the lane collects the function body's markers once
+(`fn_err_defers`), the handler emits them, and the suite skips them. The dep-free
+`return Err(..)` path had no way to reach that handler: a plain `return
+_pl_err(..)` never raises `_pl_Propagate`. `_pl_exit_err(..)` raises it for an
+Err value and passes an Ok through, so both exits share one copy of the cleanup;
+functions with no `errdefer` still emit the plain `return`, which is most of
+them. `tests/test_defer_lowering.py` pins the reference and the lane on five
+programs (block-bodied `defer`, block-bodied `errdefer` on a clean exit, through
+`?`, through `return Err(..)`, and one nested marker that must stay inert), and
+`errdefer_stmt` moved back into `SEED_LABEL_CASES` so `ir:SErrDefer` is credited.
+
+## Bytecode phase 13: `Option` / `Result` methods
+
+**The type pass names neither wrapper.** `Some(3)` and `Ok(3)` both arrive as a
+`Ty` whose `kind` is `opt` / `result` and whose `name` is empty, and a read of a
+`let` binding has no `ty` at all, so `o.unwrap()` and `v.push(1)` are the same
+node shape. The method table is chosen from the *declaration's* spelling
+(`_Scope.types`, filled by `record_type` at `let` and at a parameter), with the
+annotated type preferred when it says something the tables understand. Reading
+only `name` sees nothing; reading only `kind` misses a `Ty` built from a
+spelling. Both fields are read, in that order.
+
+**A chain answers `?`.** `a.map(|x| x).unwrap()` lives entirely inside method
+calls, and the type pass answers `?` for any call. So the receiver's kind is
+derived from the *previous* call (`method_result_kind`): `map` keeps the wrapper,
+`ok_or` turns an `Option` into a `Result`, `ok`/`err` turn a `Result` into an
+`Option`. A method that answers a plain value has nothing after it, which is
+why `.unwrap().map(..)` stays refused instead of guessing.
+
+**The error text is the reference's, the class is not.** ``called
+`Option::unwrap()` on a `None` value`` and `boom: 'bad'` are what a program
+prints; the reference raises `ValueError`/`RuntimeError`, this VM raises its own
+`VMError` with the same text, like every other error here.
+
+**`ok_or(..).map(..)` is refused by the reference, not by this lane.** The
+reference's `ok_or` hands back a `_Result`, but `map` dispatches to the `Option`
+implementation and it raises `TypeError: '_Result' object is not iterable`. The
+source says "convert, then map", so this lane builds an `Ok` and maps it
+(`Ok(2)`), and the case is pinned as VM-only rather than claimed as parity.
+
+**Wrappers made by a method go into the arena.** `Some`/`None`/`Ok`/`Err` built
+by `map`/`ok`/`err` were plain Python objects, so a collection could not see
+their payload and a snapshot could not describe them. They are `heap.alloc`ed
+now, the same as `ALLOC_ENUM`.
+
+Phase 13 raises `PHASE` to `phase 13`; the phase-5 coverage corpus gained a
+`wrappers` entry so every `bc:option:*` / `bc:result:*` label stays reachable.
+
+## Bytecode phase 14: narrow integers, `f32`/`f64`, `char`
+
+**The reference truncates in four places, and only four.** Measured one at a
+time: a narrow declaration (`let a: i8 = 200` is `-56`), a narrow arithmetic
+result (`i8 100 * 3` is `44`, and it applies even without a declaration —
+`let b = a + 1` is `-128`), a narrow return including a tail expression
+(`fn h(x: i8) -> i8 { x }` answers `-56` for `200`), and a cast. It does *not*
+truncate a parameter (`fn f(x: i8) -> i64 { x as i64 }` answers `200`) or a
+struct field, so `WRAP` is emitted at exactly those four sites and the width
+comes from the type pass, which keeps an integer's `bits` but not its spelling.
+
+**A literal cast that does not fit is an error, a variable does not overflow.**
+`println(300 as i8)` raises `OverflowError: value 300 does not fit in i8 (range
+-128..=127)` there, while `let x = 300; x as i8` truncates to `44`. The literal
+is the only case checked, and the message is copied.
+
+**`f32` is rounded at the declaration, not at every operation.** `let c: f32 =
+1.0 / 3.0` prints `0.3333333432674408`, but `let d: f32 = 0.1; println(d + 0.2)`
+prints `0.30000000149011613` — the f64 sum of the rounded `d` and `0.2`. Rounding
+per operation (which is what "f32 semantics" sounds like) disagrees with the
+second one, so the narrower rule is the measured one. The type pass answers an
+`f32` as `kind='f64'`, so the width has to come from the spelling: the
+declaration, a cast's target, or an `f32`-spelled operand of a binary.
+
+**A float prints Python's spelling minus a trailing `.0`, except inside an
+aggregate.** `100000.0` is `100000`, `1e16` is `1e+16` (Python switches to
+exponent form there by itself), `-0.0` is `0`, `NaN`/`inf` keep the reference's
+capitalisation; a struct field and a vector element keep the `.0`
+(`P { x: 1.0 }`, `[1.5, 2.0]`).
+
+**`%` on floats is `fmod`, and division by zero is IEEE.** `-5.0 % 2.0` is `-1`
+where Python's floor-mod answers `3.0`, and `1.0 / 0.0` is `inf` rather than a
+`ZeroDivisionError`. Integer division kept its truncate-toward-zero and now says
+`division by zero`, the reference's text.
+
+**A `char` needs its own type.** The reference keeps one as a Python string, so
+`'a' == 97` is false and a vector of them prints `["a", "b"]` while
+`println('a')` prints `a`. A plain int would answer `97` on both counts, so the
+code point travels in `CharVal` and every place that prints or compares one
+knows what it has. `'a' + 1` and `'z' < 100` are `TypeError`s there, so they are
+refused by name here instead of answering a number.
+
+`PHASE` moves to `phase 14`; the phase-5 coverage corpus gained a `numbers`
+entry so `bc:value:wrap|float|char|cast` stay reachable, and the phase-1
+"unsupported" list traded its float and narrow-integer rows for the cases that
+are still refused (`char` arithmetic, `char` ordering against a number, `as
+String`).
+
+## Bytecode phase 15: the differential fuzz smoke
+
+The smoke is deliberately small and deterministic: 120 cases at seed 20261230,
+`--bytecode-every 1`, `--no-global-record`, its own ledger file. Two runs
+answered the same numbers — 95 sampled, 40 agree, 55 skipped, 23 `bc:*` labels —
+which is what makes it a test instead of a survey.
+
+The split is the interesting part. The VM produced **no** disagreement in either
+run: every sampled case either agreed or was refused by name. The run's two
+suspects were both lane-side and both pre-existing: an `IUnion` program the
+python lane has no representation for (`E002`, expected), and a `defer` inside
+`catch` where the lane answers 6 and the reference 5. The second one reproduces
+on `2029d04~1` with the same 6, so it is older than the errdefer fix and has
+nothing to do with the VM; both are recorded here rather than fixed, because
+this phase is the smoke.
+
+The 55 skips are a measurement of the subset, not a defect count, and they can
+be itemised: over `iter_cases(20261230, 120)` lowered one by one, 87 programs
+fall outside the subset — `println!` 17, optional chain 9, unknown method call 8,
+`if let` 6, `while let` 5, let-else 4, `raise` 4, then a long tail (range
+pattern, struct update, labelled loop, `fold`, `unwrap` arity, tuple, array
+repeat, bytes literal, `await`, nested item). That list is the next phase's
+order of work.
+
+One real find from the same run, outside the bytecode lane: `std:llm`'s stream
+parser makes the python lane emit a file that raises `SyntaxError` at line 4781
+of the generated source (`runtime_divergence_8f2ff08b29c3`), while the
+reference runs it and prints. Not touched here.

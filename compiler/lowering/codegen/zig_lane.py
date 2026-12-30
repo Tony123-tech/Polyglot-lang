@@ -39,7 +39,7 @@ CAPABILITIES = {
     "vectors": "_Vec(T) over i64/f64/bool/char/str, push/pop/first/last/get/len",
     "results": "_Res(T) with unwrap/unwrap_or/is_ok/is_err and `?`",
     "print": "print / println! through libc fwrite",
-    "defer": "no lowering (explicit hole)",
+    "defer": "Zig's own `defer`, at the block boundary this lane emits",
     "catch": "no lowering (explicit hole)",
     "closures": "no lowering (explicit hole)",
 }
@@ -76,6 +76,34 @@ fn _pl_write_err(comptime format: []const u8, args: anytype) void {
     var buffer: [4096]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
     _pl_write_fd(2, text);
+}
+
+/// A narrow integer wraps at its declared width.  This lane keeps every
+/// integer in `i64` — that is what the ABI passes — so a result that the
+/// source declared `i8`/`u8`/… is truncated back to that width here.  Without
+/// it `let a: i8 = 127; a + 1` answers 128 where C answers -128.
+fn _pl_wrap_i8(value: i64) i64 {
+    return @as(i64, @as(i8, @bitCast(@as(u8, @truncate(@as(u64, @bitCast(value)))))));
+}
+
+fn _pl_wrap_u8(value: i64) i64 {
+    return @as(i64, @as(u8, @truncate(@as(u64, @bitCast(value)))));
+}
+
+fn _pl_wrap_i16(value: i64) i64 {
+    return @as(i64, @as(i16, @bitCast(@as(u16, @truncate(@as(u64, @bitCast(value)))))));
+}
+
+fn _pl_wrap_u16(value: i64) i64 {
+    return @as(i64, @as(u16, @truncate(@as(u64, @bitCast(value)))));
+}
+
+fn _pl_wrap_i32(value: i64) i64 {
+    return @as(i64, @as(i32, @bitCast(@as(u32, @truncate(@as(u64, @bitCast(value)))))));
+}
+
+fn _pl_wrap_u32(value: i64) i64 {
+    return @as(i64, @as(u32, @truncate(@as(u64, @bitCast(value)))));
 }
 
 /// `expr as usize` is the one cast the reference range-checks: a negative
@@ -517,7 +545,8 @@ class ZigLane(Lane):
                 if ret.kind == "unit":
                     self.expr_statement(fn.body.tail)
                 else:
-                    self.out.line(f"return {self.value(fn.body.tail, ret)};")
+                    tail = self.value(fn.body.tail, ret)
+                    self.out.line(f"return {self.wrap_to(ret, tail)};")
         self.out.line("}")
         self.out.blank()
 
@@ -545,7 +574,8 @@ class ZigLane(Lane):
                 if ret.kind == "unit":
                     self.expr_statement(fn.body.tail)
                 else:
-                    self.out.line(f"return {self.value(fn.body.tail, ret)};")
+                    tail = self.value(fn.body.tail, ret)
+                    self.out.line(f"return {self.wrap_to(ret, tail)};")
         self.out.line("}")
         self.out.blank()
 
@@ -612,7 +642,31 @@ class ZigLane(Lane):
         if isinstance(stmt, irl.SGuardBind):
             self.guard_bind(stmt)
             return
-        raise self.fail("defer/errdefer/catch need the exit path this lane omits", stmt)
+        if isinstance(stmt, irl.SDefer):
+            self.defer_stmt(stmt)
+            return
+        raise self.fail("errdefer/catch need the exit path this lane omits", stmt)
+
+    def defer_stmt(self, stmt: irl.SDefer) -> None:
+        """Emit Zig's own `defer`, which is the same statement.
+
+        Zig runs a `defer` when the enclosing block ends, on every exit path —
+        fall-through, `return`, `break`, `continue` and a propagated error —
+        which is the promise `defer` makes here. The block boundary this lane
+        emits for a Polyglot block is a real Zig block (`block_text` /
+        `block_value`), so the scope a `defer` belongs to is the same one.
+        """
+        body = stmt.body
+        if isinstance(body, irl.Block):
+            self.out.line(f"defer {self.block_text('{', body)}")
+            return
+        code = self.expr(body)
+        if not code:
+            return
+        if code.startswith(("if ", "while ", "for ", "switch ", "{ ")):
+            self.out.line(f"defer {code}")
+        else:
+            self.out.line(f"defer {code};")
 
     def diverges(self, lines: list[str] | None = None) -> bool:
         """Does this block end in a statement that leaves control flow?"""
@@ -701,7 +755,7 @@ class ZigLane(Lane):
             )
         self.scopes[-1].add(stmt.pattern.name)
         keyword = "var" if (stmt.mutable or stmt.pattern.mutable) else "const"
-        code = self.value(stmt.value, ty)
+        code = self.wrap_to(declared, self.value(stmt.value, ty))
         self.out.line(
             f"{keyword} {stmt.pattern.name}: {self.c_type(ty, f'local {stmt.pattern.name}')} = {code};"
         )
@@ -778,9 +832,29 @@ class ZigLane(Lane):
                 return f"(!{operand})"
             return f"(-{operand})"
         if kind is irl.EAssign:
-            return f"{self.expr(expr.target)} = {self.expr(expr.value)}"
+            owned = expr.target.ty if isinstance(expr.target, irl.EVar) else None
+            return (
+                f"{self.expr(expr.target)} = "
+                f"{self.wrap_to(owned, self.expr(expr.value))}"
+            )
         if kind is irl.ECompoundAssign:
-            return f"{self.expr(expr.target)} {expr.op}= {self.expr(expr.value)}"
+            target = self.expr(expr.target)
+            value = self.expr(expr.value)
+            op = expr.op.rstrip("=")
+            if (
+                isinstance(expr.target, irl.EVar)
+                and expr.target.ty is not None
+                and expr.target.ty.wraps
+            ):
+                # One statement: wrap the 64-bit sum back to the declared width.
+                # `+%` because the plain operator traps on a 64-bit overflow.
+                widened = f"{target} {op}% {value}"
+                return f"{target} = {self.wrap_to(expr.target.ty, widened)}"
+            if expr.target.ty is not None and expr.target.ty.kind == "i64":
+                # A 64-bit integer wraps instead of trapping, the way the C
+                # lane's register does; a float keeps its plain operator.
+                return f"{target} {op}%= {value}"
+            return f"{target} {expr.op} {value}"
         if kind is irl.ECall:
             return self.expr_call(expr)
         if kind is irl.EField:
@@ -818,7 +892,7 @@ class ZigLane(Lane):
                 return "return"
             # The declared return type is the context `Ok`/`Err`/`None` needs;
             # left out, they fall through to a payload type nothing settled.
-            return f"return {self.value(expr.value, self.ret_ty)}"
+            return f"return {self.wrap_to(self.ret_ty, self.value(expr.value, self.ret_ty))}"
         if kind is irl.EBreak:
             if expr.label is not None:
                 return f"break :{expr.label}"
@@ -886,6 +960,24 @@ class ZigLane(Lane):
         return code
 
     def expr_binary(self, expr: irl.EBinary) -> str:
+        return self.wrapped(expr, self.binary_code(expr))
+
+    def wrapped(self, expr: irl.Expr, code: str) -> str:
+        """Truncate a narrow integer result to the width the IR carries."""
+        return self.wrap_to(expr.ty, code)
+
+    def wrap_to(self, ty: Ty | None, code: str) -> str:
+        """Truncate a value at the width `ty` declares, if it declares one.
+
+        A narrow type owns its value on every path in — the binding, an
+        assignment and a `return` — which is what the reference lane does, so
+        `let a: i8 = 200` answers -56 here too.
+        """
+        if ty is None or not ty.wraps:
+            return code
+        return f"_pl_wrap_{ty.int_spelling}({code})"
+
+    def binary_code(self, expr: irl.EBinary) -> str:
         left = self.expr(expr.left)
         right = self.expr(expr.right)
         op = expr.op
@@ -901,6 +993,14 @@ class ZigLane(Lane):
         if op in {"==", "!="} and left_ty.kind == "str":
             comparison = f"std.mem.eql(u8, {left}, {right})"
             return f"({comparison})" if op == "==" else f"(!{comparison})"
+        if op in {"+", "-", "*"}:
+            ty = expr.ty
+            if ty is not None and ty.kind == "i64" and not ty.wraps:
+                # A 64-bit result wraps the way a register does.  Zig's plain
+                # `+` traps on overflow in a safe build, and the C99 lane (and
+                # the machine under it) already wraps here, so the trapping
+                # operator is the one this lane cannot use.
+                op += "%"
         return f"({left} {op} {right})"
 
     def expr_call(self, expr: irl.ECall) -> str:
