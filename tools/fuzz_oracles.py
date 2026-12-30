@@ -504,6 +504,7 @@ def evaluate(
     sanitize: bool = False,
     differential: bool = False,
     zig_only: bool = False,
+    bytecode: bool = False,
     emit_lanes: tuple[str, ...] = (),
 ) -> Verdict:
     """Run one program through the funnel and return its verdict."""
@@ -679,6 +680,8 @@ def evaluate(
                     + tuple(label for label in verdict.hits if label.startswith("zig:"))
                 )
             )
+    if bytecode and verdict.status == "agree":
+        verdict = _bytecode(verdict, index, feature)
     return verdict
 
 
@@ -688,6 +691,29 @@ def _expected_stdout(verdict: Verdict) -> str:
     if verdict.lane.value is not None:
         expected += f"{verdict.lane.value}\n"
     return expected
+
+
+def _bytecode(verdict: Verdict, index: int, feature: str) -> Verdict:
+    """Layer 5: the same source through the bytecode VM.
+
+    This one is not a second emitter: the VM lowers the AST with its own
+    lowerer, so what it agrees about is the *source*, not the shared IR.
+
+    A program outside its phase subset comes back ``skipped`` -- the refusal
+    names the phase -- and the verdict it already had is kept: a boundary the
+    backend declares is a measurement, never a bug.  Its labels travel in
+    ``extra`` and never join ``hits``; the driver saves them to that backend's
+    own ledger.
+    """
+    from bytecode.fuzz import compare
+
+    result = compare(verdict.source, _expected_stdout(verdict))
+    verdict.extra["bytecode"] = result.as_dict()
+    verdict.extra["bytecode_hits"] = tuple(result.hits)
+    verdict.extra["bytecode_phase"] = result.phase
+    if result.agrees or result.skipped:
+        return verdict
+    return _bug(verdict, f"bytecode_{result.kind}", 5, result.detail)
 
 
 def _bug(verdict: Verdict, kind: str, layer: int, detail: str) -> Verdict:

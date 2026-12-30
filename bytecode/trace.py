@@ -218,6 +218,16 @@ class Ledger:
         self.hits |= trace.hits
         return self
 
+    def absorb(self, hits: Iterable[str]) -> "Ledger":
+        """Merge a plain hit list.
+
+        A fuzz worker cannot hand a :class:`Trace` to its parent -- only the
+        labels it saw travel over IPC -- so the parent needs one entry point
+        that takes the list the worker sent.
+        """
+        self.hits |= {str(item) for item in hits}
+        return self
+
     def as_dict(self) -> dict[str, Any]:
         covered = len(self.hits & set(TARGETS))
         return {

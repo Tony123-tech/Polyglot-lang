@@ -61,9 +61,16 @@ class BytecodeBackend(BackendBase):
         return lower_program_ir(program)
 
 
-def namespace_for(program: Program, *, stdout=None, host=None, trace=None) -> dict[str, Any]:
+def namespace_for(
+    program: Program,
+    *,
+    stdout=None,
+    host=None,
+    trace=None,
+    step_limit: int = 1_000_000,
+) -> dict[str, Any]:
     """Bind every function of ``program`` to a fresh VM instance."""
-    vm = VM(program, stdout=stdout, host=host, trace=trace)
+    vm = VM(program, stdout=stdout, host=host, trace=trace, step_limit=step_limit)
     namespace: dict[str, Any] = {}
     # Closure bodies live in `functions` too, under a `$cl` name; they are
     # reached through a value, never through the namespace.
@@ -81,12 +88,18 @@ def namespace_for(program: Program, *, stdout=None, host=None, trace=None) -> di
 
 
 def compile_source(
-    source: str, *, stdout=None, host=None, trace=None
+    source: str, *, stdout=None, host=None, trace=None, step_limit: int = 1_000_000
 ) -> dict[str, Any]:
     """Lower and bind in one step; the tests' entry point."""
     from .lower import lower_source
 
-    return namespace_for(lower_source(source), stdout=stdout, host=host, trace=trace)
+    return namespace_for(
+        lower_source(source),
+        stdout=stdout,
+        host=host,
+        trace=trace,
+        step_limit=step_limit,
+    )
 
 
 def run_source(

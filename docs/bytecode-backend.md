@@ -1,10 +1,11 @@
-# Bytecode 後端（第七個後端）— Phase 11
+# Bytecode 後端（第七個後端）— Phase 12
 
 狀態：**Phase 1（值與 frame）、Phase 2（closure）、Phase 3（defer＋generator）、
 Phase 4（host call＋`std:time` seam）、Phase 5（TRACE_LABEL＋覆蓋賬本）、
 Phase 6（堆可達性賬本／collector＋快照＋探針式偵錯器）、Phase 7（`match`）、
 Phase 8（`Vec<T>`）、Phase 9（可序列化 run＋真正 pause／resume 偵錯器）、
-Phase 10（`format!`）、Phase 11（`VecDeque` ＋ `HashMap`）已完成**，範圍仍然刻意收窄。
+Phase 10（`format!`）、Phase 11（`VecDeque` ＋ `HashMap`）、Phase 12（fuzz 整合）已完成**，
+範圍仍然刻意收窄。
 呢個後端同 `python`／`native`／`wasm`／`jit`／`zig`／`c99` 並列，但**未**列入 `docs/backend-matrix.md`
 嘅對齊矩陣，亦**未**成為任何 lane 嘅 golden reference。矩陣只覆蓋原本六個後端；要等 parity
 測試肯認之後，先值得加一欄。
@@ -43,6 +44,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `bytecode/snapshot.py` | 平坦物件圖（heap＋frames）、`encode`／`decode`、決定性 JSON |
 | `bytecode/serialize.py` | 可續跑的 run 文件：frames／heap 圖／steps／code digest、`Run.resume()` |
 | `bytecode/debug.py` | 探針式偵錯器：步進記錄、breakpoint、stop 快照、`python -m bytecode.debug` |
+| `bytecode/fuzz.py` | 差分 fuzz 用嘅比較入口：`compare()` 回一個 verdict，唔會為程式本身嘅錯拋出去 |
 | `bytecode/backend.py` | `BytecodeBackend`，交俾 registry |
 | `tests/test_bytecode_phase1.py` | 39 個測試：math.poly、parity、拒絕路徑、VM 自身 |
 | `tests/test_bytecode_phase2.py` | 28 個測試：closure parity、capture 語意、code shape |
@@ -56,6 +58,7 @@ ns["now"]()                        # -> 1_700_000_000_000
 | `tests/test_bytecode_phase9.py` | 17 個測試：run 文件形狀、digest、跨 VM／CLI 續跑、pause 只行一次、step 恰好一條 |
 | `tests/test_bytecode_phase10.py` | 26 個測試：`format!` parity 12 個程式、Display／Debug 分別、code shape、拒絕表 |
 | `tests/test_bytecode_phase11.py` | 30 個測試：`VecDeque`／`HashMap` parity 17 個程式、print 形態、相等語意、GC、快照、拒絕表 |
+| `tests/test_bytecode_phase12.py` | 17 個測試：`compare()` 六種判定、skip 帶 phase、指令數上限、抽樣開關、`bc:*` 唔入共用 hit set、賬本分檔、CLI 端到端 |
 
 ## 2. 支援範圍
 
@@ -437,16 +440,61 @@ digest **唔包行號**：加個註解唔會令舊 run 失效，改一條指令�
 - 續跑第一條指令唔可以再停：`_resume_skip` 令 resume 之後的第一次 hook 直接放行，
   否則同一個 pause 會自我重播無限次（測試 `test_the_instruction_the_pause_stopped_on_runs_once_not_twice`）
 
-## 10. 下一階段（未開始）
+## 10. Fuzz 整合（Phase 12）
+
+第七個後端而家係 `tools/fast_fuzz.py` 嘅**第三個意見**：
+
+```bash
+.venv/bin/python tools/fast_fuzz.py --cases 500 --bytecode-every 4 \
+    --cache build/fuzz/coverage.json --bytecode-cache build/fuzz/coverage-bytecode.json
+# 或者對一支 corpus
+.venv/bin/python tools/fast_fuzz.py --corpus-dir build/fuzz/corpus --bytecode-every 1
+```
+
+問法同 `--c99-every` 唔同，所以兩個都留：C99 係「同一個 IR、第二個 emitter 讀成點」，
+bytecode 係「**同一份 source**、另一個後端讀成點」——佢自己有一條 lowerer，唔經共用 IR。
+只抽樣已經 agree 嘅個案（兩條 lane 未傾好之前，第三個答案只會模糊邊一對出錯）。
+
+### 四種判定
+
+| `compare()` 回 | 意思 | 報告點計 |
+|---|---|---|
+| `agree` | stdout（連回傳值那一行）同 reference 一樣 | 計入 sampled |
+| `skipped` | `BytecodeUnsupportedError`：子集以外，訊息同 `phase` 一齊帶返嚟 | `bytecode_skipped`，**唔係** bug |
+| `stdout_mismatch` / `runtime_crash` / `compile_crash` | 真係答錯、炸咗、或者拒得冇名 | `candidate`，kind `bytecode_<k>`，層數 5 |
+| `budget_exceeded` | 撞到 VM 嘅 **step limit**（唔係 wall clock） | 記錄用，唔當 hang |
+
+hang 用指令數而唔用秒：`VM(step_limit=)` 一直都有，抽樣用 `DEFAULT_STEP_LIMIT = 200_000`；
+同一支程式同一份上限，答案就一樣，唔會因為 host 忙就變成 bug（C99 那邊就係要
+`_confirm_hangs` 二次確認）。
+
+### 標籤分檔
+
+`bc:*` 係呢個後端自己嘅標籤（§5 的 38 個）。佢哋**唔入** `fuzz_cache` 嘅共用 hit set，
+係寫去 `build/fuzz/coverage-bytecode.json`（`bytecode.trace.DEFAULT_CACHE`，
+`--bytecode-cache` 可以改）。理由：共用賬本係用嚟比較其餘六條 lane 嘅覆蓋率，
+一條只有第七個後端到得了嘅標籤放進去，會令「對齊」變成自欺。policy 層面
+（`fuzz_oracles.evaluate(..., bytecode=True)`）都係同一條規矩：標籤只放
+`verdict.extra["bytecode_hits"]`，唔碰 `verdict.hits`。
+
+### 老實講嘅限制
+
+子集仍然窄，一個隨機 campaign 抽樣多數會落 `skipped`（例如多參數 `print`、`f32`）。
+所以 CLI 那條端到端測試用兩支在子集內嘅 corpus 程式（`a.poly`／`b.poly`），
+唔用隨機個案：抽樣測試若果「有時先跑到」，就只係擲毫。skip 數係一個**度量**，
+phases 落地時佢會跌，跌唔跌得落去就係下一個階段嘅進度。
+
+## 11. 下一階段（未開始）
 
 順序照設計共識：closure ✅ → `defer`／`yield` ✅ → `HOST_CALL`＋`std:time` seam ✅ →
 `TRACE_LABEL`＋覆蓋賬本 ✅ → 堆可達性賬本 ✅ → 快照＋探針式偵錯器 ✅ → `match` ✅ → `Vec` ✅ →
-可序列化 run＋pause／resume 偵錯器 ✅ → `format!` ✅ → `VecDeque`／`HashMap` ✅。
-未做：把 `bc:*` 標籤併入 `tools/fast_fuzz.py`
-的競選迴圈（要另外決定 bytecode 算唔算一條 differential lane）；pause 只限指令邊界，
-host call 或 handler 中間唔可以停（決定性理由見上）。
+可序列化 run＋pause／resume 偵錯器 ✅ → `format!` ✅ → `VecDeque`／`HashMap` ✅ →
+fuzz 整合 ✅。未做：`Option`／`Result` 的方法（`unwrap`／`map` 等，現時要寫 `match`）、
+窄整數同 `f32`／`f64`／`char`、多參數 `print`、`HashSet`、`m[0]`；
+pause 只限指令邊界，host call 或 handler 中間唔可以停（決定性理由見上）。
 
 `PHASE` 由 `phase 9` 起跳到 `phase 10`（`format!`），再升到 `phase 11`（兩個容器）；
-「未支援」訊息講的就是當前子集版本。測試讀 `PHASE`
-而非硬編字串，之後每次升 phase 都唔需要改測試。
+Phase 12 冇改動任何構造，所以 `PHASE` **仍然係 `phase 11`**——那個字串講的是**子集版本**，
+唔係發佈編號，測試同拒絕訊息唔應該為工具鏈改動而跳版。「未支援」訊息講的就是當前子集版本。
+測試讀 `PHASE` 而非硬編字串，之後每次升 phase 都唔需要改測試。
 做完一階、測試綠、commit 之後，先開下一階。

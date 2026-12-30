@@ -91,6 +91,9 @@ class BytecodeUnsupportedError(NotImplementedError):
             text = f"{text} (at {where})"
         super().__init__(text)
         self.what = what
+        #: Which phase refused it, so a report can say "phase 11 declined this"
+        #: rather than only quote the message.
+        self.phase = phase
 
 
 # ---------------------------------------------------------------------------
