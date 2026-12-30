@@ -6,7 +6,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5433%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-6534%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -172,12 +172,13 @@ exporter が実際に書くものだけを主張します。
 初めての方は[5分ツアー](docs/tour.md)から始め、その後 [GUIDE.md](GUIDE.md) を読んで
 ください。
 
-**現在のテスト状況:** 6175 passed, 1 skipped, 873 deselected
-（`pytest -q`、収集 7052 件のうち 6175 件を実行、ほかに 3 件が `xfail`。2026-12-25 の
-`33f9806` で
-2 コア VM、`-n 2` で 53 分。8 コア VM では約 10 分、
-`cargo` は `PATH` または `~/.cargo/bin` から見つかる。ツールチェーンの無い
-ホストでは 62 件の `native` ケースが skip される）。バグ記録から生成された 63 件のケースも含まれています:
+**現在のテスト状況:** 6534 passed, 5 skipped, 874 deselected
+（`pytest -q`、収集 7431 件のうち 6557 件を実行、ほかに 3 件が `xfail`。2026-12-30 の
+`5120e25` で
+8 コア VM、`-n auto` で 33 分、`cargo` は `PATH` から見つかる。
+このツリーでは 6557 件のうち 15 件が失敗し、SPEC 12.1 の known reds に列挙しています
+（13 件は Zig lane と native `std:path/time`、1 件は fuzz ゲート、1 件は
+`docs/skipped-items.md` に記録した `defer` の順序差）。badge は合格数のみを示し、ゲートが緑であるとは主張しません）。バグ記録から生成された 63 件のケースも含まれています:
 バグが開いている間は `xfail` として走り、修正後は通ります。R1/R2 の面を
 探ったときに見つかった 6 件の記録は、ルールが実装された今は
 `tests/test_probe_regressions.py` で通常のテストとして走ります。

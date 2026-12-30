@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-5433%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-6534%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -175,16 +175,14 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 6175 passed, 1 skipped, 873 deselected
-(`pytest -q`, 6175 of 7052 collected plus 3 `xfail`, one full run on 2026-12-25
-at `33f9806` that took fifty-three minutes at `-n 2` on a 2-core VM — about ten
-on an 8-core VM
-with `cargo` found on `PATH` or under `~/.cargo/bin`; a host without it skips the
-62 `native` cases instead; the single skip here is
-`test_native_payload_enum_is_exposed`, payload enums not exposed as PyO3
-classes; later commits (the `std:selenium` expansion, and a
-`std:re` performance follow-up) add cases on top of it and are measured
-separately in SPEC 12.1). The 63 cases generated from the bug records are
+**Current test status:** 6534 passed, 5 skipped, 874 deselected
+(`pytest -q`, 6534 of 6557 collected plus 3 `xfail`, one full run on 2026-12-30
+at `5120e25` that took thirty-three minutes at `-n auto` on an 8-core VM with
+`cargo` found on `PATH`; 15 of the 6557 fail on that tree and are named in
+SPEC 12.1 — thirteen in the Zig lane and the native `std:path/time` lowering,
+one in a fuzz gate, and one the `defer` ordering divergence tracked in
+`docs/skipped-items.md` — so the badge states the passing count and this line
+states the gate as it stands). The 63 cases generated from the bug records are
 included: they ran as `xfail` while the bugs were open and pass now that they
 are fixed, and the six records found by probing the R1/R2 surfaces run as
 ordinary tests in `tests/test_probe_regressions.py` since the rules landed.
