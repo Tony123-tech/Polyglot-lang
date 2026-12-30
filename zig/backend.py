@@ -2726,8 +2726,15 @@ fn PolyVec(comptime T: type) type {
                 else self._next_label("arg")
             )
             ztype = self._zig_type(ty) if ty is not None else "anytype"
+            if (
+                isinstance(pattern, PatIdent)
+                and bind not in {"_", ""}
+                and bind not in self._fn_used_names
+            ):
+                bind = "_"
             rendered.append(f"{bind}: {ztype}")
-            self._locals[bind] = ztype
+            if bind != "_":
+                self._locals[bind] = ztype
         self._current_ret = self._closure_types.get(name, "i64")
         self._current_err_type = (
             self._result_error_zig(closure.ret) if closure.ret is not None else None
@@ -4037,6 +4044,8 @@ fn PolyVec(comptime T: type) type {
             arg_exprs = []
             for arg in rest:
                 arg_type = self._infer_type(arg)
+                import sys as _dbg
+                print("DEBUG fmt arg_type=", arg_type, "arg=", repr(arg), file=_dbg.stderr)
                 if arg_type == "u21":
                     arg_types.append("[]const u8")
                     arg_exprs.append(
