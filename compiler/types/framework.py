@@ -1481,11 +1481,14 @@ class _ExpressionInferrer:
             branch_types: list[ast.Type | None] = []
             for arm in expr.arms:
                 arm_env = dict(env)
-                if (
-                    isinstance(scrutinee, ast.TypeName)
-                    and scrutinee.name in self.enum_variants
-                ):
-                    self._bind_arm_pattern(arm, scrutinee, arm_env)
+                pattern_ty = (
+                    scrutinee
+                    if isinstance(scrutinee, ast.Type)
+                    else self._fresh()
+                )
+                self._bind_pattern(arm.pattern, pattern_ty, arm_env)
+                if arm.guard is not None:
+                    self._infer(arm.guard, arm_env, _atomic("bool"))
                 branch_types.append(
                     self._infer(arm.body, arm_env, expected)
                     if arm.body is not None

@@ -2041,17 +2041,24 @@ class C99Lane(Lane):
         )
         if ty.kind != "unit":
             lines.append(f"{self.c_type(ty, 'match result')} {tmp} = {self.zero(ty)};")
-        first = True
-        for arm in expr.arms:
+        # A guard may read a name the pattern binds, so the bindings have to
+        # exist before the guard is evaluated. C has no assignment expression
+        # that also declares, so each arm binds first inside its own block and
+        # the guard becomes a nested test; a failed guard falls through to the
+        # next arm through the shared `_pg_matched` flag.
+        lines.append("int _pg_matched = 0;")
+        for index, arm in enumerate(expr.arms):
             cond = self.test(arm.pattern, subject)
-            if arm.guard is not None:
-                guard = self.expr(arm.guard)
-                cond = f"({cond}) && ({guard})" if cond != "1" else guard
-            lines.append(f"{'if' if first else '} else if'} ({cond}) {{")
-            first = False
+            if index == 0:
+                lines.append(f"if ({cond}) {{")
+            else:
+                lines.append(f"if (!_pg_matched && ({cond})) {{")
             decls, assigns = self.bind(arm.pattern, subject)
             lines.extend(decls)
             lines.extend(assigns)
+            if arm.guard is not None:
+                guard = self.expr(arm.guard)
+                lines.append(f"if ({guard}) {{")
             body = arm.body
             if isinstance(body, irl.EBlock):
                 if ty.kind == "unit":
@@ -2064,8 +2071,12 @@ class C99Lane(Lane):
                     lines.append(f"{code};")
             else:
                 lines.append(f"{tmp} = {self.value(body, ty)};")
-        if expr.arms:
+            lines.append("_pg_matched = 1;")
+            if arm.guard is not None:
+                lines.append("}")
             lines.append("}")
+        if not expr.arms:
+            lines.append("")
         if ty.kind != "unit":
             lines.append(f"{tmp};")
         lines.append("})")
