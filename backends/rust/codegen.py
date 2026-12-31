@@ -5473,6 +5473,23 @@ class RustCodegen:
             printed = self._print_builtin_to_rust(e)
             if printed is not None:
                 return printed
+            if isinstance(e.func, Path) and e.func.segments in (
+                ["std", "cmp", "max"],
+                ["std", "cmp", "min"],
+            ):
+                if len(e.args) != 2:
+                    raise TranslateError(
+                        f"`{'::'.join(e.func.segments)}` needs two arguments",
+                        e.line,
+                        e.col,
+                    )
+                left = self.expr_to_rust(e.args[0])
+                right = self.expr_to_rust(e.args[1])
+                op = ">" if e.func.segments[-1] == "max" else "<"
+                return (
+                    f"({{ let __cmp_a = {left}; let __cmp_b = {right}; "
+                    f"if __cmp_a {op} __cmp_b {{ __cmp_a }} else {{ __cmp_b }} }})"
+                )
             if isinstance(e.func, Ident) and e.func.name == "_fmt" and len(e.args) == 1:
                 # A format-string hole is a value that must render as text; the
                 # python lane expressed it as `_fmt(x)`, and `format!("{}", x)`

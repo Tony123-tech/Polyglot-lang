@@ -259,3 +259,34 @@ The seven lane- and backend-specific rows (zig-1, wasm-1, abi-1, abi-2, http-1,
 json-1, ret-1) are tracked in the `Lane- and backend-specific open items` section above
 and in `docs/backend_gaps.md` / `tools/abi_parity/suppressions.json`; they are
 not counted in the sixteen.
+
+## Audit, 2026-12-31 — basic builtin surface
+
+The basic builtin audit found the surface already present as typed module
+functions, methods, or syntax, so no Python builtin was added to the prelude.
+Decisions are recorded in SPEC 7.2.9:
+
+- `abs`, `min`, `max`, `clamp`, `sum`, `sort`, `reverse_values`, `is_sorted` and
+  `to_string` are available through `std:prelude` from `std:math`, `std:algo`
+  and `std:fmt`. `std::cmp::max` and `std::cmp::min` are the two-value comparison
+  forms; the native backend now lowers them to comparisons like C99 instead of
+  emitting unresolved `max`/`min` calls.
+- `std:iter` and `std:num` stay module-only. Flat `include!` has no overload
+  resolution, so adding `std:iter` would shadow `std:algo::sum` and duplicate
+  `abs_i64`, `count_even` and `sum_squares`; `std:num` only forwards to
+  `std:math`, already in the prelude. Precondition: typed overload resolution or
+  namespace-qualified prelude exports.
+- Free `any`, `all`, `sorted`, `reversed`, `enumerate`, `zip`, `map`, `filter`,
+  `round`, `len`, `range`, `str`, `int`, `float` and `bool` are not added.
+  Methods, typed module helpers, range syntax and the existing conversion rules
+  cover these operations. `type_of` and `type_name` are intentionally
+  unsupported because the language has no runtime type-reflection model; they
+  remain `E003` unknown functions.
+- The reference Python backend and shared Python lane still accept undeclared
+  Python builtins when the front end does not type them. That is a pre-existing
+  reference-lane divergence, not a new surface; C99, Zig and native refuse or do
+  not lower those names. No new Python-only behaviour was added.
+- `input()` and `open()` are excluded from this batch because they need separate
+  host and I/O SPEC work.
+
+Pinned by `tests/test_stdlib_builtins.py`.
