@@ -14,8 +14,8 @@ from __future__ import annotations
 import argparse
 import time
 
+from tools.fuzz_oracles import evaluate
 from tools.fuzz_parity.generator import generate
-from tools.fuzz_parity.oracle import classify
 from tools.fuzz_parity.reducer import reduce
 
 #: How many seconds a --smoke run spends
@@ -31,7 +31,13 @@ def _is_finding_refusal(text: str) -> bool:
     return "E003" in text
 
 
-def _smoke_test(seed: int | None = None) -> None:
+def _smoke_test(
+    seed: int | None = None,
+    *,
+    feature: str = "control_flow",
+    deep: bool = False,
+    sanitize: bool = False,
+) -> None:
     """Run a 60-second smoke test.
 
     Generates programs deterministically (seeded or random), runs them
@@ -49,8 +55,15 @@ def _smoke_test(seed: int | None = None) -> None:
         if time.time() - start >= _SMOKE_SECONDS:
             break
         prog = generate(s, max_lines=30)
-        verdict = classify(prog, feature="control_flow", deep=False, sanitize=False)
-        status = verdict["status"]
+        verdict = evaluate(
+            s,
+            prog,
+            name=f"seed-{s}",
+            feature=feature,
+            deep=deep,
+            sanitize=sanitize,
+        )
+        status = verdict.status
         if status == "agree":
             agreements += 1
         else:
@@ -85,6 +98,22 @@ def _main(argv: list[str] | None = None) -> int:
         type=int,
         default=None,
         help="deterministic seed for the generator (overrides --smoke)",
+    )
+    parser.add_argument(
+        "--feature",
+        type=str,
+        default="control_flow",
+        help="feature label passed to the oracle (default: control_flow)",
+    )
+    parser.add_argument(
+        "--deep",
+        action="store_true",
+        help="run the deep C99/sanitizer checks on agreeing cases",
+    )
+    parser.add_argument(
+        "--sanitize",
+        action="store_true",
+        help="request sanitizer builds for deep C99 checks",
     )
     parser.add_argument(
         "--minimize",
@@ -127,7 +156,12 @@ def _main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.smoke:
-        _smoke_test(seed=args.seed)
+        _smoke_test(
+            seed=args.seed,
+            feature=args.feature,
+            deep=args.deep,
+            sanitize=args.sanitize,
+        )
         return 0
 
     # Default: show help and one example generation
