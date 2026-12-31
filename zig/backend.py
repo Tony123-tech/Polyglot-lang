@@ -1541,6 +1541,16 @@ fn PolyVec(comptime T: type) type {
             return self.buf[@intCast(index)];
         }
 
+        fn slice(self: *const Self, start: anytype, end: anytype) Self {
+            var out = Self.init();
+            var i: usize = @intCast(start);
+            const e: usize = @intCast(end);
+            while (i < e) : (i += 1) {
+                out.push(self.buf[i]);
+            }
+            return out;
+        }
+
         fn set(self: *Self, index: anytype, value: T) void {
             self.buf[@intCast(index)] = value;
         }
@@ -4547,8 +4557,15 @@ fn PolyVec(comptime T: type) type {
         if subject_type.startswith("PolyVec(") and any(
             isinstance(arm.pattern, PatSlice) for arm in expr.arms
         ):
-            return self._emit_slice_match(subject, expr)
-        if any(arm.guard is not None for arm in expr.arms):
+            # Slice patterns (including nested/rest/guards) lower through the
+            # generic if/else chain: Zig has no switch prong for a runtime
+            # slice, and the chain is the only place that binds rest elements.
+            return self._emit_guarded_match(subject, subject_type, expr)
+        if any(
+            arm.guard is not None
+            or isinstance(arm.pattern, (PatTuple, PatRange, PatSlice))
+            for arm in expr.arms
+        ):
             return self._emit_guarded_match(subject, subject_type, expr)
         lines = [f"switch ({subject}) {{"]
         has_else = False
@@ -4809,46 +4826,70 @@ fn PolyVec(comptime T: type) type {
                 )
             return cond
         if isinstance(pat, PatTuple):
-            # Best-effort: length equality plus element conditions.
-            conds: list[str] = []
-            # Zig tuples are anonymous structs; indexing works at runtime.
-            has_rest = any(
-                isinstance(e, PatRest)
-                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
-                for e in pat.elems
+            # Zig tuples are anonymous structs; `pair[i]` and `pair.len` work at
+            # runtime.  Elements after a rest slot count from the end.
+            rest_index = next(
+                (
+                    i
+                    for i, e in enumerate(pat.elems)
+                    if isinstance(e, PatRest)
+                    or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+                ),
+                None,
             )
-            fixed = [e for e in pat.elems if not (
-                isinstance(e, PatRest)
-                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
-            )]
-            if not has_rest:
-                conds.append(f"{subject}.len == {len(fixed)}")
-            else:
-                conds.append(f"{subject}.len >= {len(fixed)}")
-            for idx, child in enumerate(fixed):
-                accessor = f"{subject}[{idx}]"
+            has_rest = rest_index is not None
+            fixed_count = len(pat.elems) - int(has_rest)
+            conds: list[str] = [
+                f"{subject}.len == {fixed_count}"
+                if not has_rest
+                else f"{subject}.len >= {fixed_count}"
+            ]
+            for index, child in enumerate(pat.elems):
+                if isinstance(child, PatRest) or (
+                    isinstance(child, PatBinding) and isinstance(child.inner, PatRest)
+                ):
+                    continue
+                if rest_index is not None and index > rest_index:
+                    offset = len(pat.elems) - index
+                    accessor = f"{subject}[{subject}.len - {offset}]"
+                else:
+                    accessor = f"{subject}[{index}]"
                 child_cond = self._zig_pattern_cond(accessor, child)
                 if child_cond != "true":
                     conds.append(child_cond)
             return " and ".join(conds) if conds else "true"
         if isinstance(pat, PatSlice):
-            # Vec subject
-            conds = []
-            has_rest = any(
-                isinstance(e, PatRest)
-                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
-                for e in pat.elems
+            # Vec subject; elements after a rest slot count from the end.
+            rest_index = next(
+                (
+                    i
+                    for i, e in enumerate(pat.elems)
+                    if isinstance(e, PatRest)
+                    or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+                ),
+                None,
             )
-            fixed = [e for e in pat.elems if not (
-                isinstance(e, PatRest)
-                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
-            )]
-            if not has_rest:
-                conds.append(f"{subject}.count() == {len(fixed)}")
-            else:
-                conds.append(f"{subject}.count() >= {len(fixed)}")
-            for idx, child in enumerate(fixed):
-                accessor = f"{subject}.at(@as(usize, @intCast({idx})))"
+            has_rest = rest_index is not None
+            fixed_count = len(pat.elems) - int(has_rest)
+            conds = [
+                f"{subject}.count() == {fixed_count}"
+                if not has_rest
+                else f"{subject}.count() >= {fixed_count}"
+            ]
+            for index, child in enumerate(pat.elems):
+                if isinstance(child, PatRest) or (
+                    isinstance(child, PatBinding) and isinstance(child.inner, PatRest)
+                ):
+                    continue
+                if rest_index is not None and index > rest_index:
+                    offset = len(pat.elems) - index
+                    accessor = (
+                        f"{subject}.at(@as(usize, @intCast({subject}.count() - {offset})))"
+                    )
+                else:
+                    accessor = (
+                        f"{subject}.at(@as(usize, @intCast({index})))"
+                    )
                 child_cond = self._zig_pattern_cond(accessor, child)
                 if child_cond != "true":
                     conds.append(child_cond)
@@ -4894,27 +4935,68 @@ fn PolyVec(comptime T: type) type {
                 out.extend(self._zig_pattern_bindings(accessor, child))
             return out
         if isinstance(pat, PatTuple):
-            fixed = [e for e in pat.elems if not (
-                isinstance(e, PatRest)
-                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
-            )]
-            for idx, child in enumerate(fixed):
-                accessor = f"{subject}[{idx}]"
+            rest_index = next(
+                (
+                    i
+                    for i, e in enumerate(pat.elems)
+                    if isinstance(e, PatRest)
+                    or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+                ),
+                None,
+            )
+            for index, child in enumerate(pat.elems):
+                if isinstance(child, PatRest) or (
+                    isinstance(child, PatBinding) and isinstance(child.inner, PatRest)
+                ):
+                    continue
+                if rest_index is not None and index > rest_index:
+                    offset = len(pat.elems) - index
+                    accessor = f"{subject}[{subject}.len - {offset}]"
+                else:
+                    accessor = f"{subject}[{index}]"
                 out.extend(self._zig_pattern_bindings(accessor, child))
-            # rest binding
-            for e in pat.elems:
-                if isinstance(e, PatBinding) and isinstance(e.inner, PatRest):
-                    # tail slice: compute at runtime not simple; skip binding for now
-                    pass
+            # rest binding in tuples is not supported by the language (parser
+            # rejects rest in tuple patterns); nothing to bind here.
             return out
         if isinstance(pat, PatSlice):
-            fixed = [e for e in pat.elems if not (
-                isinstance(e, PatRest)
-                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
-            )]
-            for idx, child in enumerate(fixed):
-                accessor = f"{subject}.at(@as(usize, @intCast({idx})))"
+            rest_index = next(
+                (
+                    i
+                    for i, e in enumerate(pat.elems)
+                    if isinstance(e, PatRest)
+                    or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+                ),
+                None,
+            )
+            for index, child in enumerate(pat.elems):
+                if isinstance(child, PatRest) or (
+                    isinstance(child, PatBinding) and isinstance(child.inner, PatRest)
+                ):
+                    continue
+                if rest_index is not None and index > rest_index:
+                    offset = len(pat.elems) - index
+                    accessor = (
+                        f"{subject}.at(@as(usize, @intCast({subject}.count() - {offset})))"
+                    )
+                else:
+                    accessor = (
+                        f"{subject}.at(@as(usize, @intCast({index})))"
+                    )
                 out.extend(self._zig_pattern_bindings(accessor, child))
+            # rest binding: bind a PolyVec slice of the remaining elements.
+            if rest_index is not None:
+                for e in pat.elems:
+                    if isinstance(e, PatBinding) and isinstance(e.inner, PatRest):
+                        name = e.name
+                        if name not in {"_", ""}:
+                            trailing = len(pat.elems) - rest_index - 1
+                            if trailing:
+                                end_expr = f"{subject}.count() - {trailing}"
+                            else:
+                                end_expr = f"{subject}.count()"
+                            out.append(
+                                f"const {name} = {subject}.slice({rest_index}, {end_expr});"
+                            )
             return out
         if isinstance(pat, PatOr):
             # bindings from first alternative
