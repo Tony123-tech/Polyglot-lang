@@ -1808,7 +1808,6 @@ fn llm_send_body_with_retries(
 ) -> Result<String, LlmError> {
     let total = if config.retries() < 0 { 1 } else { config.retries() + 1 };
     let mut attempt = 0;
-    attempt = attempt;
     while attempt < total {
         let sent = transport.clone()(body.clone());
         match sent {
@@ -2024,7 +2023,6 @@ fn llm_send_http_with_retries(
     let prepared = validated.unwrap();
     let total = if config.retries() < 0 { 1 } else { config.retries() + 1 };
     let mut attempt = 0;
-    attempt = attempt;
     while attempt < total {
         let sent = transport.clone()(prepared.clone());
         if sent.is_err() {
@@ -2280,50 +2278,47 @@ impl SseParser {
             return Ok(Vec::new());
         }
         self.buffer_text = format!("{}{}", self.buffer_text, chunk);
-        let mut running = true;
-        while running {
-            let chars = self.buffer_text.chars();
-            let total = chars.len() as i64;
-            if total == 0 {
-                break;
-            }
-            let mut cut: i64 = -1;
-            let mut consumed: i64 = 0;
-            let mut index: i64 = 0;
-            while index < total {
-                let ch = chars[index as usize].clone();
-                if ch == "\n".to_string() {
-                    cut = index;
-                    consumed = index + 1;
-                    break;
-                }
+        let chars = self.buffer_text.chars();
+        let total = chars.len() as i64;
+        let mut index: i64 = 0;
+        let mut line_start: i64 = 0;
+        let mut consumed_until: i64 = 0;
+        while index < total {
+            let ch = chars[index as usize].to_string();
+            if ch == "\n".to_string() || ch == "\r".to_string() {
+                let cut = index;
+                let mut consumed = index + 1;
                 if ch == "\r".to_string() {
                     if index + 1 >= total {
                         break;
                     }
-                    cut = index;
-                    if chars[(index + 1) as usize] == "\n".to_string() {
+                    if chars[(index + 1) as usize].to_string() == "\n".to_string() {
                         consumed = index + 2;
-                    } else {
-                        consumed = index + 1;
                     }
+                }
+                let mut line_parts: Vec<String> = Vec::new();
+                let mut k = line_start;
+                while k < cut {
+                    line_parts.push(chars[k as usize].to_string());
+                    k = k + 1;
+                }
+                let line = line_parts.join("".to_string());
+                let produced = self.process_line(line)?;
+                for event in produced {
+                    events.push(event);
+                }
+                consumed_until = consumed;
+                line_start = consumed;
+                index = consumed;
+                if self.done {
                     break;
                 }
-                index = index + 1;
-            }
-            if cut < 0 {
-                running = false;
                 continue;
             }
-            let line = slice_text(self.buffer_text.clone(), 0, cut);
-            self.buffer_text = slice_text(self.buffer_text.clone(), consumed, total);
-            let produced = self.process_line(line)?;
-            for event in produced {
-                events.push(event);
-            }
-            if self.done {
-                running = false;
-            }
+            index = index + 1;
+        }
+        if consumed_until > 0 {
+            self.buffer_text = slice_text(self.buffer_text.clone(), consumed_until, total);
         }
         Ok(events)
     }
@@ -2731,6 +2726,47 @@ pub fn list_models_via_http(
     llm_parse_model_ids(parsed.unwrap())
 }
 
+fn compat_provider_chat(
+    defaults: CompletionOptions,
+    config: LlmConfig,
+    messages: Vec<Message>,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<LlmResponse, LlmError> {
+    let merged = apply_default_options(config, defaults);
+    chat_over_http(merged, messages, transport)
+}
+
+fn compat_provider_complete(
+    defaults: CompletionOptions,
+    config: LlmConfig,
+    prompt: String,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<LlmResponse, LlmError> {
+    let merged = apply_default_options(config, defaults);
+    complete_over_http(merged, prompt, transport)
+}
+
+fn compat_provider_stream(
+    defaults: CompletionOptions,
+    config: LlmConfig,
+    messages: Vec<Message>,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+    on_chunk: fn(LlmStreamChunk) -> bool,
+    cancel: StreamCancel,
+) -> Result<LlmResponse, LlmError> {
+    let merged = apply_default_options(config, defaults);
+    stream_over_http(merged, messages, transport, on_chunk, cancel)
+}
+
+fn compat_provider_list_models(
+    defaults: CompletionOptions,
+    config: LlmConfig,
+    transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
+) -> Result<Vec<String>, LlmError> {
+    let merged = apply_default_options(config, defaults);
+    list_models_via_http(merged, transport)
+}
+
 // Reference OpenAI-compatible provider. Its defaults are merged under a
 // per-request config, so a client can set temperature once and override it.
 pub struct OpenAiProvider {
@@ -2766,8 +2802,7 @@ impl LlmProvider for OpenAiProvider {
         messages: Vec<Message>,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        chat_over_http(merged, messages, transport)
+        compat_provider_chat(self.defaults.clone(), config, messages, transport)
     }
 
     fn complete(
@@ -2776,8 +2811,7 @@ impl LlmProvider for OpenAiProvider {
         prompt: String,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        complete_over_http(merged, prompt, transport)
+        compat_provider_complete(self.defaults.clone(), config, prompt, transport)
     }
 
     fn stream(
@@ -2788,8 +2822,7 @@ impl LlmProvider for OpenAiProvider {
         on_chunk: fn(LlmStreamChunk) -> bool,
         cancel: StreamCancel,
     ) -> Result<LlmResponse, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        stream_over_http(merged, messages, transport, on_chunk, cancel)
+        compat_provider_stream(self.defaults.clone(), config, messages, transport, on_chunk, cancel)
     }
 
     fn list_models(
@@ -2797,8 +2830,7 @@ impl LlmProvider for OpenAiProvider {
         config: LlmConfig,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<Vec<String>, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        list_models_via_http(merged, transport)
+        compat_provider_list_models(self.defaults.clone(), config, transport)
     }
 
     fn default_options(&self) -> CompletionOptions {
@@ -2844,8 +2876,7 @@ impl LlmProvider for OllamaProvider {
         messages: Vec<Message>,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        chat_over_http(merged, messages, transport)
+        compat_provider_chat(self.defaults.clone(), config, messages, transport)
     }
 
     fn complete(
@@ -2854,8 +2885,7 @@ impl LlmProvider for OllamaProvider {
         prompt: String,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<LlmResponse, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        complete_over_http(merged, prompt, transport)
+        compat_provider_complete(self.defaults.clone(), config, prompt, transport)
     }
 
     fn stream(
@@ -2866,8 +2896,7 @@ impl LlmProvider for OllamaProvider {
         on_chunk: fn(LlmStreamChunk) -> bool,
         cancel: StreamCancel,
     ) -> Result<LlmResponse, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        stream_over_http(merged, messages, transport, on_chunk, cancel)
+        compat_provider_stream(self.defaults.clone(), config, messages, transport, on_chunk, cancel)
     }
 
     fn list_models(
@@ -2875,8 +2904,7 @@ impl LlmProvider for OllamaProvider {
         config: LlmConfig,
         transport: fn(HttpRequest) -> Result<HttpResponse, HttpError>,
     ) -> Result<Vec<String>, LlmError> {
-        let merged = apply_default_options(config, self.defaults.clone());
-        list_models_via_http(merged, transport)
+        compat_provider_list_models(self.defaults.clone(), config, transport)
     }
 
     fn default_options(&self) -> CompletionOptions {

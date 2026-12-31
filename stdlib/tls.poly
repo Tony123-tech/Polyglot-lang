@@ -5,13 +5,18 @@
 // Other lanes refuse the module with `unknown function`, as `std:http_connection`
 // does today.
 
-pub fn tls_exchange(host: String, port: i64, request: String, timeout_ms: i64) -> Result<String, String> {
+fn validate_port_timeout(port: i64, timeout_ms: i64) -> Result<(), String> {
     if port <= 0 || port > 65535 {
         return Err("port must be between 1 and 65535".to_string());
     }
     if timeout_ms <= 0 {
         return Err("timeout_ms must be positive".to_string());
     }
+    Ok(())
+}
+
+pub fn tls_exchange(host: String, port: i64, request: String, timeout_ms: i64) -> Result<String, String> {
+    validate_port_timeout(port, timeout_ms)?;
     let raw = __tls_exchange(host, port, request, timeout_ms);
     return raw;
 }

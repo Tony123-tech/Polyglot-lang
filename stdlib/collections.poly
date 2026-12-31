@@ -243,14 +243,18 @@ impl Counter {
         0
     }
 
-    // O(n).
-    pub fn contains(&self, key: String) -> bool {
+    pub fn index_of(&self, key: String) -> i64 {
         let mut i = 0;
         while i < self.names.len() {
-            if self.names[i] == key { return true; }
+            if self.names[i] == key { return i as i64; }
             i = i + 1;
         }
-        false
+        -1
+    }
+
+    // O(n).
+    pub fn contains(&self, key: String) -> bool {
+        self.index_of(key) >= 0
     }
 
     // Drops the key entirely, whatever its count. `false` when absent.

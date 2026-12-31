@@ -50,9 +50,30 @@ pub fn to_lower(text: String) -> String {
 
 pub fn count_substring(text: String, needle: String) -> i64 {
     if needle.is_empty() { return 0; }
-    let stripped = text.replace(needle.clone(), "");
-    let removed = text.len() - stripped.len();
-    (removed / needle.len()) as i64
+    let haystack = text.as_bytes();
+    let pattern = needle.as_bytes();
+    let hay_len = haystack.len();
+    let pat_len = pattern.len();
+    let mut count = 0;
+    let mut i = 0;
+    while i + pat_len <= hay_len {
+        let mut j = 0;
+        let mut matched = true;
+        while j < pat_len {
+            if haystack[i + j] != pattern[j] {
+                matched = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if matched {
+            count = count + 1;
+            i = i + pat_len;
+        } else {
+            i = i + 1;
+        }
+    }
+    count as i64
 }
 
 pub fn count_byte(text: String, target: String) -> i64 {
