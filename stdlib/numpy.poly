@@ -186,23 +186,23 @@ impl NdArray {
     }
 
     fn scale(&self, factor: f64) -> NdArray {
-        let mut out = self.clone();
+        let mut values: Vec<f64> = [].to_vec();
         let mut i = 0;
-        while i < out.data.len() {
-            out.data[i] = out.data[i] * factor;
+        while i < self.data.len() {
+            values.push(self.data[i] * factor);
             i = i + 1;
         }
-        out
+        NdArray { data: values, rows: self.rows, cols: self.cols }
     }
 
     fn add_scalar(&self, value: f64) -> NdArray {
-        let mut out = self.clone();
+        let mut values: Vec<f64> = [].to_vec();
         let mut i = 0;
-        while i < out.data.len() {
-            out.data[i] = out.data[i] + value;
+        while i < self.data.len() {
+            values.push(self.data[i] + value);
             i = i + 1;
         }
-        out
+        NdArray { data: values, rows: self.rows, cols: self.cols }
     }
 
     fn neg(&self) -> NdArray {
@@ -246,16 +246,16 @@ impl NdArray {
         let mut out = NdArray::zeros(self.rows, other.cols);
         let mut i = 0;
         while i < self.rows {
-            let mut j = 0;
-            while j < other.cols {
-                let mut total = 0.0;
-                let mut k = 0;
-                while k < self.cols {
-                    total = total + self.at(i, k) * other.at(k, j);
-                    k = k + 1;
+            let mut k = 0;
+            while k < self.cols {
+                let aik = self.data[i * self.cols + k];
+                let mut j = 0;
+                while j < other.cols {
+                    let index = i * other.cols + j;
+                    out.data[index] = out.data[index] + aik * other.data[k * other.cols + j];
+                    j = j + 1;
                 }
-                out.set(i, j, total);
-                j = j + 1;
+                k = k + 1;
             }
             i = i + 1;
         }

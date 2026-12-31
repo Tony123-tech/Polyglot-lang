@@ -59,7 +59,7 @@ pub fn copy(src: String, dst: String, buf_size: i64) -> Result<i64, String> {
             total = total + amount;
         }
     }
-    writer.flush()?;
+    writer.close()?;
     Ok(total)
 }
 
@@ -139,6 +139,7 @@ pub struct BufReader {
     offset: i64,
     loaded: i64,
     buffer: Vec<u8>,
+    cursor: i64,
     eof: bool,
     fills: i64,
 }
@@ -154,6 +155,7 @@ impl BufReader {
             offset: 0,
             loaded: 0,
             buffer: Vec::new(),
+            cursor: 0,
             eof: false,
             fills: 0,
         })
@@ -181,57 +183,77 @@ impl BufReader {
         }
         let read_all = size < 0;
         let mut out: Vec<u8> = Vec::new();
-        let mut buffer = self.buffer.clone();
-        let mut cursor: i64 = 0;
+        let mut extra: Vec<u8> = Vec::new();
+        let mut cursor = self.cursor;
         let mut loaded = self.loaded;
         let mut eof = self.eof;
         let mut fills = self.fills;
         let mut consumed: i64 = 0;
-        let mut done = false;
-        while !done {
-            let available = (buffer.len() as i64) - cursor;
-            if available == 0 {
+        let old_len = self.buffer.len() as i64;
+        while true {
+            let total_len = old_len + (extra.len() as i64);
+            if cursor >= total_len {
                 if eof {
-                    done = true;
-                } else {
-                    let chunk = io_read_chunk(self.path.clone(), loaded, self.buf_size)?;
-                    fills = fills + 1;
-                    if chunk.is_empty() {
-                        eof = true;
-                        done = true;
-                    } else {
-                        let mut i = 0;
-                        while i < chunk.len() {
-                            buffer.push(chunk[i]);
-                            i = i + 1;
-                        }
-                        loaded = loaded + (chunk.len() as i64);
-                    }
+                    break;
                 }
+                let chunk = io_read_chunk(self.path.clone(), loaded, self.buf_size)?;
+                fills = fills + 1;
+                if chunk.is_empty() {
+                    eof = true;
+                    break;
+                }
+                let mut k = 0;
+                while k < chunk.len() {
+                    extra.push(chunk[k]);
+                    k = k + 1;
+                }
+                loaded = loaded + (chunk.len() as i64);
             }
-            if !done {
-                while cursor < (buffer.len() as i64) && (read_all || consumed < size) {
-                    out.push(buffer[cursor as usize]);
-                    cursor = cursor + 1;
-                    consumed = consumed + 1;
+            let available = (old_len + (extra.len() as i64)) - cursor;
+            let mut take = available;
+            if !read_all && (size - consumed) < take {
+                take = size - consumed;
+            }
+            let end = cursor + take;
+            while cursor < end {
+                if cursor < old_len {
+                    out.push(self.buffer[cursor as usize]);
+                } else {
+                    out.push(extra[(cursor - old_len) as usize]);
                 }
-                if !read_all && consumed >= size {
-                    done = true;
-                }
-                let remaining = (buffer.len() as i64) - cursor;
-                if read_all && remaining == 0 && eof {
-                    done = true;
-                }
+                cursor = cursor + 1;
+            }
+            consumed = consumed + take;
+            if !read_all && consumed >= size {
+                break;
             }
         }
-        // Compact the buffer so it holds only the unread tail.
+        if extra.is_empty() {
+            self.cursor = cursor;
+            self.loaded = loaded;
+            self.eof = eof;
+            self.fills = fills;
+            if self.cursor >= (self.buffer.len() as i64) {
+                self.buffer = Vec::new();
+                self.cursor = 0;
+            }
+            self.offset = self.offset + consumed;
+            return Ok(out);
+        }
         let mut new_buffer: Vec<u8> = Vec::new();
-        let mut i = cursor;
-        while i < (buffer.len() as i64) {
-            new_buffer.push(buffer[i as usize]);
-            i = i + 1;
+        let mut k = cursor;
+        while k < old_len {
+            new_buffer.push(self.buffer[k as usize]);
+            k = k + 1;
+        }
+        k = cursor - old_len;
+        if k < 0 { k = 0; }
+        while k < (extra.len() as i64) {
+            new_buffer.push(extra[k as usize]);
+            k = k + 1;
         }
         self.buffer = new_buffer;
+        self.cursor = 0;
         self.loaded = loaded;
         self.eof = eof;
         self.fills = fills;
@@ -311,27 +333,29 @@ impl BufWriter {
             pending.push(data[i]);
             i = i + 1;
         }
-        let mut chunks: Vec<Vec<u8>> = Vec::new();
-        let mut chunk: Vec<u8> = Vec::new();
-        i = 0;
-        while i < pending.len() {
-            chunk.push(pending[i]);
-            i = i + 1;
-            if (chunk.len() as i64) == self.buf_size {
-                chunks.push(chunk);
-                chunk = Vec::new();
-            }
-        }
-        let remaining = chunk;
         let mut position = self.offset;
         let mut flushes = self.flushes;
-        for payload in chunks {
+        let mut start = 0;
+        while (pending.len() as i64) - start >= self.buf_size {
+            let mut payload: Vec<u8> = Vec::new();
+            let mut k = 0;
+            while k < self.buf_size {
+                payload.push(pending[(start + k) as usize]);
+                k = k + 1;
+            }
             let amount = payload.len() as i64;
             io_write_chunk(self.path.clone(), position, payload)?;
+            start = start + amount;
             position = position + amount;
             flushes = flushes + 1;
         }
-        self.buffer = remaining;
+        let mut rest: Vec<u8> = Vec::new();
+        let mut j = start;
+        while j < (pending.len() as i64) {
+            rest.push(pending[j as usize]);
+            j = j + 1;
+        }
+        self.buffer = rest;
         self.offset = position;
         self.flushes = flushes;
         Ok(())

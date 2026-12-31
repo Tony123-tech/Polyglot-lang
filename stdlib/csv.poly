@@ -1,4 +1,4 @@
-// std:csv — small CSV helpers for one row at a time.
+// std:csv — RFC 4180 CSV helpers for single rows and whole documents.
 
 pub fn csv_quote_field(text: String) -> String {
     let needs_quotes = text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r");
@@ -8,32 +8,28 @@ pub fn csv_quote_field(text: String) -> String {
 }
 
 pub fn csv_join_row(fields: Vec<String>) -> String {
-    let mut out = String::new();
-    let mut index = 0;
+    let mut parts: Vec<String> = Vec::new();
     for field in fields {
-        if index > 0 { out = format!("{},", out); }
-        out = format!("{}{}", out, csv_quote_field(field));
-        index = index + 1;
+        parts.push(csv_quote_field(field));
     }
-    out
+    parts.join(",".to_string())
 }
 
 pub fn csv_join_rows(rows: Vec<Vec<String>>) -> String {
-    let mut out = String::new();
-    let mut index = 0;
+    let mut parts: Vec<String> = Vec::new();
     for row in rows {
-        if index > 0 { out = format!("{}\n", out); }
-        out = format!("{}{}", out, csv_join_row(row));
-        index = index + 1;
+        parts.push(csv_join_row(row));
     }
-    out
+    parts.join("\n".to_string())
 }
 
-pub fn csv_split_row(line: String) -> Vec<String> {
-    let chars = line.chars();
+fn csv_parse_rows(text: String, split_newlines: bool) -> Vec<Vec<String>> {
+    let chars = text.chars();
+    let mut rows: Vec<Vec<String>> = Vec::new();
     let mut fields: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
+    let mut row_had_chars = false;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i].to_string();
@@ -50,25 +46,48 @@ pub fn csv_split_row(line: String) -> Vec<String> {
             }
         } else if c == "\"" {
             quoted = true;
+            row_had_chars = true;
         } else if c == "," {
             fields.push(current);
             current = String::new();
+            row_had_chars = true;
+        } else if split_newlines && (c == "\n" || c == "\r") {
+            if c == "\r" && i + 1 < chars.len() && chars[i + 1].to_string() == "\n" {
+                i = i + 1;
+            }
+            if row_had_chars {
+                fields.push(current);
+                rows.push(fields);
+            }
+            fields = Vec::new();
+            current = String::new();
+            row_had_chars = false;
         } else {
             current = format!("{}{}", current, c);
+            row_had_chars = true;
         }
         i = i + 1;
     }
-    fields.push(current);
-    fields
+    if split_newlines {
+        if row_had_chars || fields.len() > 0 {
+            fields.push(current);
+            rows.push(fields);
+        }
+    } else {
+        fields.push(current);
+        rows.push(fields);
+    }
+    rows
+}
+
+pub fn csv_split_row(line: String) -> Vec<String> {
+    let rows = csv_parse_rows(line, false);
+    if rows.is_empty() { return Vec::new(); }
+    rows[0].clone()
 }
 
 pub fn csv_split_rows(text: String) -> Vec<Vec<String>> {
-    let lines = text.split("\n");
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for line in lines {
-        if line.is_empty() { continue; }
-        let trimmed = line.trim_end_matches("\r".to_string());
-        rows.push(csv_split_row(trimmed));
-    }
+    let mut rows = csv_parse_rows(text, true);
+    // A trailing empty field on a non-empty last line is already present.
     rows
 }

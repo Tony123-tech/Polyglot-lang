@@ -252,15 +252,15 @@ impl DateTime {
     }
 
     pub fn year(&self) -> i64 {
-        civil_from_days(floor_div(self.local_ms(), 86400000)).year
+        civil_parts(floor_div(self.local_ms(), 86400000)).0
     }
 
     pub fn month(&self) -> i64 {
-        civil_from_days(floor_div(self.local_ms(), 86400000)).month
+        civil_parts(floor_div(self.local_ms(), 86400000)).1
     }
 
     pub fn day(&self) -> i64 {
-        civil_from_days(floor_div(self.local_ms(), 86400000)).day
+        civil_parts(floor_div(self.local_ms(), 86400000)).2
     }
 
     pub fn hour(&self) -> i64 {
@@ -289,12 +289,12 @@ impl DateTime {
 
     pub fn to_iso_string(&self) -> String {
         let lms = self.local_ms();
-        let c = civil_from_days(floor_div(lms, 86400000));
+        let (cy, cm, cd) = civil_parts(floor_div(lms, 86400000));
         let rem = floor_mod(lms, 86400000);
         let base = format!("{}-{}-{}T{}:{}:{}.{}",
-            pad_year(c.year),
-            pad2(c.month),
-            pad2(c.day),
+            pad_year(cy),
+            pad2(cm),
+            pad2(cd),
             pad2(rem / 3600000),
             pad2((rem % 3600000) / 60000),
             pad2((rem % 60000) / 1000),
@@ -390,12 +390,12 @@ impl DateTime {
 
     pub fn format_ymd_hms(&self) -> String {
         let lms = self.local_ms();
-        let c = civil_from_days(floor_div(lms, 86400000));
+        let (cy, cm, cd) = civil_parts(floor_div(lms, 86400000));
         let rem = floor_mod(lms, 86400000);
         format!("{}-{}-{} {}:{}:{}",
-            pad_year(c.year),
-            pad2(c.month),
-            pad2(c.day),
+            pad_year(cy),
+            pad2(cm),
+            pad2(cd),
             pad2(rem / 3600000),
             pad2((rem % 3600000) / 60000),
             pad2((rem % 60000) / 1000)
@@ -459,6 +459,11 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
+pub fn civil_parts(z: i64) -> (i64, i64, i64) {
+    let c = civil_from_days(z);
+    (c.year, c.month, c.day)
+}
+
 fn civil_from_days(z: i64) -> CivilDate {
     let z_shift = z + 719468;
     let era = floor_div(z_shift, 146097);
@@ -511,16 +516,25 @@ pub fn monotonic_ns() -> Result<i64, TimeError> {
 }
 
 pub fn sleep_blocking_ms(millis: i64) -> Result<(), TimeError> {
+    if millis < 0 {
+        return Err(TimeError::InvalidTime);
+    }
     __time_sleep_ms(millis);
     Ok(())
 }
 
 pub fn sleep_blocking_secs(secs: i64) -> Result<(), TimeError> {
+    if secs < 0 {
+        return Err(TimeError::InvalidTime);
+    }
     __time_sleep_ms(secs * 1000);
     Ok(())
 }
 
 pub fn sleep_duration(dur: Duration) -> Result<(), TimeError> {
+    if dur.as_millis() < 0 {
+        return Err(TimeError::InvalidTime);
+    }
     __time_sleep_ms(dur.as_millis());
     Ok(())
 }

@@ -25,46 +25,75 @@ pub fn _augment(matrix: &NdArray) -> Result<Vec<f64>, String> {
     Ok(data)
 }
 
-pub fn _invert(mut data: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
-    let width = 2 * n;
-    let mut col = 0;
-    while col < n {
+struct LinWork {
+    data: Vec<f64>,
+    width: usize,
+}
+
+impl LinWork {
+    fn new(data: Vec<f64>, width: usize) -> LinWork {
+        LinWork { data: data, width: width }
+    }
+
+    fn pivot(&self, col: usize, n: usize) -> usize {
         let mut pivot = col;
         let mut row = col + 1;
         while row < n {
-            let candidate = abs_f64(data[row * width + col]);
-            let best = abs_f64(data[pivot * width + col]);
+            let candidate = abs_f64(self.data[row * self.width + col]);
+            let best = abs_f64(self.data[pivot * self.width + col]);
             if candidate > best { pivot = row; }
             row = row + 1;
         }
-        if abs_f64(data[pivot * width + col]) < 1e-12 {
+        pivot
+    }
+
+    fn swap_rows(&mut self, a: usize, b: usize) {
+        let mut c = 0;
+        while c < self.width {
+            let tmp = self.data[a * self.width + c];
+            self.data[a * self.width + c] = self.data[b * self.width + c];
+            self.data[b * self.width + c] = tmp;
+            c = c + 1;
+        }
+    }
+
+    fn normalize_row(&mut self, row: usize, divisor: f64, start: usize) {
+        let mut c = start;
+        while c < self.width {
+            self.data[row * self.width + c] = self.data[row * self.width + c] / divisor;
+            c = c + 1;
+        }
+    }
+
+    fn eliminate_row(&mut self, target: usize, pivot_row: usize, factor: f64, start: usize) {
+        let mut c = start;
+        while c < self.width {
+            self.data[target * self.width + c] =
+                self.data[target * self.width + c] - factor * self.data[pivot_row * self.width + c];
+            c = c + 1;
+        }
+    }
+}
+
+pub fn _invert(data: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
+    let width = 2 * n;
+    let mut work = LinWork::new(data, width);
+    let mut col = 0;
+    while col < n {
+        let pivot = work.pivot(col, n);
+        if abs_f64(work.data[pivot * width + col]) < 1e-12 {
             return Err("inv: matrix is singular".to_string());
         }
         if pivot != col {
-            let mut c = 0;
-            while c < width {
-                let tmp = data[col * width + c];
-                data[col * width + c] = data[pivot * width + c];
-                data[pivot * width + c] = tmp;
-                c = c + 1;
-            }
+            work.swap_rows(col, pivot);
         }
-        let divisor = data[col * width + col];
-        let mut c = 0;
-        while c < width {
-            data[col * width + c] = data[col * width + c] / divisor;
-            c = c + 1;
-        }
+        let divisor = work.data[col * width + col];
+        work.normalize_row(col, divisor, 0);
         let mut other = 0;
         while other < n {
             if other != col {
-                let factor = data[other * width + col];
-                let mut c2 = 0;
-                while c2 < width {
-                    data[other * width + c2] =
-                        data[other * width + c2] - factor * data[col * width + c2];
-                    c2 = c2 + 1;
-                }
+                let factor = work.data[other * width + col];
+                work.eliminate_row(other, col, factor, 0);
             }
             other = other + 1;
         }
@@ -75,7 +104,7 @@ pub fn _invert(mut data: Vec<f64>, n: usize) -> Result<Vec<f64>, String> {
     while r < n {
         let mut c = n;
         while c < width {
-            out.push(data[r * width + c]);
+            out.push(work.data[r * width + c]);
             c = c + 1;
         }
         r = r + 1;
@@ -104,37 +133,20 @@ pub fn _solve_matrix(matrix: &NdArray, rhs: &NdArray) -> Result<Vec<f64>, String
         data.push(target[i]);
         i = i + 1;
     }
+    let mut work = LinWork::new(data, width);
     let mut col = 0;
     while col < n {
-        let mut pivot = col;
-        let mut row = col + 1;
-        while row < n {
-            if abs_f64(data[row * width + col]) > abs_f64(data[pivot * width + col]) {
-                pivot = row;
-            }
-            row = row + 1;
-        }
-        if abs_f64(data[pivot * width + col]) < 1e-12 {
+        let pivot = work.pivot(col, n);
+        if abs_f64(work.data[pivot * width + col]) < 1e-12 {
             return Err("solve: matrix is singular".to_string());
         }
         if pivot != col {
-            let mut c = col;
-            while c < width {
-                let tmp = data[col * width + c];
-                data[col * width + c] = data[pivot * width + c];
-                data[pivot * width + c] = tmp;
-                c = c + 1;
-            }
+            work.swap_rows(col, pivot);
         }
         let mut row2 = col + 1;
         while row2 < n {
-            let factor = data[row2 * width + col] / data[col * width + col];
-            let mut c2 = col;
-            while c2 < width {
-                data[row2 * width + c2] =
-                    data[row2 * width + c2] - factor * data[col * width + c2];
-                c2 = c2 + 1;
-            }
+            let factor = work.data[row2 * width + col] / work.data[col * width + col];
+            work.eliminate_row(row2, col, factor, col);
             row2 = row2 + 1;
         }
         col = col + 1;
@@ -148,13 +160,13 @@ pub fn _solve_matrix(matrix: &NdArray, rhs: &NdArray) -> Result<Vec<f64>, String
     let mut back = n;
     while back > 0 {
         back = back - 1;
-        let mut total = data[back * width + n];
+        let mut total = work.data[back * width + n];
         let mut j = back + 1;
         while j < n {
-            total = total - data[back * width + j] * solution[j];
+            total = total - work.data[back * width + j] * solution[j];
             j = j + 1;
         }
-        solution[back] = total / data[back * width + back];
+        solution[back] = total / work.data[back * width + back];
     }
     Ok(solution)
 }
@@ -190,41 +202,23 @@ pub fn determinant(matrix: &NdArray) -> Result<f64, String> {
     let n = matrix.nrows();
     if n == 1 { return Ok(matrix.at(0, 0)); }
     let width = n;
-    let mut data = matrix.to_vec();
+    let mut work = LinWork::new(matrix.to_vec(), width);
     let mut sign = 1.0;
     let mut col = 0;
     while col < n {
-        let mut pivot = col;
-        let mut row = col + 1;
-        while row < n {
-            if abs_f64(data[row * width + col]) > abs_f64(data[pivot * width + col]) {
-                pivot = row;
-            }
-            row = row + 1;
-        }
-        if abs_f64(data[pivot * width + col]) < 1e-12 {
+        let pivot = work.pivot(col, n);
+        if abs_f64(work.data[pivot * width + col]) < 1e-12 {
             return Ok(0.0);
         }
         if pivot != col {
-            let mut c = 0;
-            while c < width {
-                let tmp = data[col * width + c];
-                data[col * width + c] = data[pivot * width + c];
-                data[pivot * width + c] = tmp;
-                c = c + 1;
-            }
+            work.swap_rows(col, pivot);
             sign = -sign;
         }
-        let pivot_value = data[col * width + col];
+        let pivot_value = work.data[col * width + col];
         let mut row2 = col + 1;
         while row2 < n {
-            let factor = data[row2 * width + col] / pivot_value;
-            let mut c2 = col;
-            while c2 < width {
-                data[row2 * width + c2] =
-                    data[row2 * width + c2] - factor * data[col * width + c2];
-                c2 = c2 + 1;
-            }
+            let factor = work.data[row2 * width + col] / pivot_value;
+            work.eliminate_row(row2, col, factor, col);
             row2 = row2 + 1;
         }
         col = col + 1;
@@ -232,7 +226,7 @@ pub fn determinant(matrix: &NdArray) -> Result<f64, String> {
     let mut product = sign;
     let mut k = 0;
     while k < n {
-        product = product * data[k * width + k];
+        product = product * work.data[k * width + k];
         k = k + 1;
     }
     Ok(product)

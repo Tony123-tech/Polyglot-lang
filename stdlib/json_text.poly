@@ -289,11 +289,11 @@ impl Parser {
 
     fn parse_string(&mut self) -> Result<String, String> {
         self.expect('"')?;
-        let mut out = "".to_string();
+        let mut parts: Vec<String> = Vec::new();
         while !self.eof() {
             let c = self.bump();
             if c == '"' {
-                return Ok(out.clone());
+                return Ok(parts.join("".to_string()));
             }
             if c == '\\' {
                 let escape = self.bump();
@@ -301,35 +301,35 @@ impl Parser {
                     return Err(self.fail("the input ends inside an escape".to_string()));
                 }
                 if escape == '"' {
-                    out = format!("{}{}", out, "\"");
+                    parts.push("\"".to_string());
                     continue;
                 }
                 if escape == '\\' {
-                    out = format!("{}{}", out, "\\");
+                    parts.push("\\".to_string());
                     continue;
                 }
                 if escape == '/' {
-                    out = format!("{}{}", out, "/");
+                    parts.push("/".to_string());
                     continue;
                 }
                 if escape == 'b' {
-                    out = format!("{}{}", out, jt_chr(8));
+                    parts.push(jt_chr(8).to_string());
                     continue;
                 }
                 if escape == 'f' {
-                    out = format!("{}{}", out, jt_chr(12));
+                    parts.push(jt_chr(12).to_string());
                     continue;
                 }
                 if escape == 'n' {
-                    out = format!("{}{}", out, jt_chr(10));
+                    parts.push(jt_chr(10).to_string());
                     continue;
                 }
                 if escape == 'r' {
-                    out = format!("{}{}", out, jt_chr(13));
+                    parts.push(jt_chr(13).to_string());
                     continue;
                 }
                 if escape == 't' {
-                    out = format!("{}{}", out, jt_chr(9));
+                    parts.push(jt_chr(9).to_string());
                     continue;
                 }
                 if escape != 'u' {
@@ -366,7 +366,7 @@ impl Parser {
                 if decoded == '\0' {
                     return Err(self.fail(format!("U+{:04X} is not a character", code)));
                 }
-                out = format!("{}{}", out, decoded);
+                parts.push(decoded.to_string());
                 continue;
             }
             if c < ' ' {
@@ -374,7 +374,7 @@ impl Parser {
                     self.fail("a control character must be escaped inside a string".to_string())
                 );
             }
-            out = format!("{}{}", out, c);
+            parts.push(c.to_string());
         }
         return Err(self.fail("unterminated string".to_string()));
     }
@@ -471,49 +471,50 @@ impl Parser {
 // -- the writer ------------------------------------------------------------
 
 fn jt_escape(text: String) -> String {
-    let mut out = "\"".to_string();
+    let mut parts: Vec<String> = Vec::new();
+    parts.push("\"".to_string());
     for c in text.chars() {
         if c == '"' {
-            out = format!("{}{}", out, "\\\"");
+            parts.push("\\\"".to_string());
             continue;
         }
         if c == '\\' {
-            out = format!("{}{}", out, "\\\\");
+            parts.push("\\\\".to_string());
             continue;
         }
         if c == jt_chr(8) {
-            out = format!("{}{}", out, "\\b");
+            parts.push("\\b".to_string());
             continue;
         }
         if c == jt_chr(12) {
-            out = format!("{}{}", out, "\\f");
+            parts.push("\\f".to_string());
             continue;
         }
         if c == jt_chr(10) {
-            out = format!("{}{}", out, "\\n");
+            parts.push("\\n".to_string());
             continue;
         }
         if c == jt_chr(13) {
-            out = format!("{}{}", out, "\\r");
+            parts.push("\\r".to_string());
             continue;
         }
         if c == jt_chr(9) {
-            out = format!("{}{}", out, "\\t");
+            parts.push("\\t".to_string());
             continue;
         }
         if c < ' ' {
             let code = jt_code_of(c);
-            out = format!(
-                "{}\\u00{}{}",
-                out,
+            parts.push(format!(
+                "\\u00{}{}",
                 jt_hex_digit(code / 16),
                 jt_hex_digit(code % 16)
-            );
+            ));
             continue;
         }
-        out = format!("{}{}", out, c);
+        parts.push(c.to_string());
     }
-    return format!("{}{}", out, "\"");
+    parts.push("\"".to_string());
+    return parts.join("".to_string());
 }
 
 fn jt_render(value: Json, prefix: Vec<String>) -> Vec<String> {
@@ -582,11 +583,7 @@ pub fn parse(text: String) -> Result<Json, String> {
 // Write a value back out: compact, keys in document order, numbers verbatim.
 pub fn stringify(value: Json) -> String {
     let parts = jt_render(value, Vec::new());
-    let mut out = "".to_string();
-    for part in parts {
-        out = format!("{}{}", out, part);
-    }
-    return out;
+    return parts.join("".to_string());
 }
 
 // The first pair named `key`, as a free function so the loop can return early:
@@ -761,33 +758,34 @@ fn parse_f64(raw: String) -> Option<f64> {
         negative = true;
         i = 1;
     }
-    let mut value: f64 = 0.0;
+    let mut mantissa: f64 = 0.0;
     let mut digits = 0;
     while i < total {
         let c = chars[i as usize].clone();
         if !jt_is_digit(c.clone()) {
             break;
         }
-        value = value * 10.0 + (jt_digit_value(c) as f64);
+        mantissa = mantissa * 10.0 + (jt_digit_value(c) as f64);
         digits = digits + 1;
         i = i + 1;
     }
     if digits == 0 {
         return None;
     }
+    let mut fraction_digits: i64 = 0;
     if i < total && chars[i as usize] == "." {
         i = i + 1;
-        let mut scale: f64 = 0.1;
         while i < total {
             let c = chars[i as usize].clone();
             if !jt_is_digit(c.clone()) {
                 break;
             }
-            value = value + (jt_digit_value(c) as f64) * scale;
-            scale = scale * 0.1;
+            mantissa = mantissa * 10.0 + (jt_digit_value(c) as f64);
+            fraction_digits = fraction_digits + 1;
             i = i + 1;
         }
     }
+    let mut exponent: i64 = 0;
     if i < total && (chars[i as usize] == "e" || chars[i as usize] == "E") {
         i = i + 1;
         let mut negative_exponent = false;
@@ -797,15 +795,12 @@ fn parse_f64(raw: String) -> Option<f64> {
             }
             i = i + 1;
         }
-        let mut exponent: i64 = 0;
         let mut seen = 0;
         while i < total {
             let c = chars[i as usize].clone();
             if !jt_is_digit(c.clone()) {
                 break;
             }
-            // Clamped: past 400 the scale has already reached 0 or infinity in
-            // `f64`, and an unbounded loop is a hang on `1e999999999`.
             if exponent < 1000 {
                 exponent = exponent * 10 + jt_digit_value(c);
             }
@@ -818,18 +813,29 @@ fn parse_f64(raw: String) -> Option<f64> {
         if exponent > 400 {
             exponent = 400;
         }
-        let mut step: i64 = 0;
-        while step < exponent {
-            if negative_exponent {
-                value = value / 10.0;
-            } else {
-                value = value * 10.0;
-            }
-            step = step + 1;
+        if negative_exponent {
+            exponent = 0 - exponent;
         }
     }
     if i != total {
         return None;
+    }
+    let mut shift = exponent - fraction_digits;
+    if shift > 400 {
+        shift = 400;
+    }
+    if shift < -400 {
+        shift = -400;
+    }
+    let mut value = mantissa;
+    let mut step = 0;
+    while step < shift {
+        value = value * 10.0;
+        step = step + 1;
+    }
+    while step > shift {
+        value = value / 10.0;
+        step = step - 1;
     }
     if negative {
         return Some(0.0 - value);

@@ -73,6 +73,36 @@ def test_hash_string_hashes_full_utf8_bytes(tmp_path: Path) -> None:
     assert ns["hash_string"]("hello", 7) == ns["hash_string"]("hello", 7)
 
 
+def test_csv_quoted_newlines_and_roundtrip(tmp_path: Path) -> None:
+    ns = _module_ns(tmp_path, "csv")
+    text = 'a,"line1\nline2",b\n"x,y",z,"say ""hi"""\n'
+    rows = ns["csv_split_rows"](text)
+    assert rows == [
+        ["a", "line1\nline2", "b"],
+        ["x,y", "z", 'say "hi"'],
+    ]
+    assert ns["csv_split_rows"](ns["csv_join_rows"](rows)) == rows
+    assert ns["csv_join_row"](["a", "b,c", 'd"e']) == 'a,"b,c","d""e"'
+
+
+def test_url_utf8_percent_decode_and_query_equals(tmp_path: Path) -> None:
+    ns = _module_ns(tmp_path, "url")
+    for text in ["héllo ✓", "a b+c", "日本語 & %"]:
+        assert ns["url_decode"](ns["url_encode"](text)) == text
+    assert ns["url_decode"]("%E2%9C%93") == "✓"
+    pairs = ns["url_parse_query"]("a=b=c&x=%E2%9C%93&empty=")
+    assert pairs == [["a", "b=c"], ["x", "✓"], ["empty", ""]]
+
+
+def test_fmt_negative_timestamps_and_durations(tmp_path: Path) -> None:
+    ns = _module_ns(tmp_path, "fmt")
+    assert ns["format_timestamp_unix_utc"](-1) == "1969-12-31T23:59:59Z"
+    assert ns["format_timestamp_unix_date"](-1) == "1969-12-31"
+    assert ns["format_timestamp_unix_time"](-1) == "23:59:59"
+    assert ns["format_timestamp_unix_date"](-86400) == "1969-12-31"
+    assert ns["format_i64_duration_ms"](-1500) == "-1s"
+
+
 def test_hex_strict_decode_rejects_malformed_input(tmp_path: Path) -> None:
     ns = _module_ns(tmp_path, "hex")
     assert ns["hex_decode_strict"]("6869").unwrap() == [104, 105]

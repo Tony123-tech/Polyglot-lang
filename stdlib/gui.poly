@@ -373,10 +373,30 @@ impl Image {
         let r = rect.clipped(self.width, self.height).intersection(self.clip);
         if r.is_empty() || !color.is_visible() { return; }
         let mut y = r.y;
+        if color.is_opaque() {
+            let argb = color.argb();
+            while y < r.bottom() {
+                let base = y * self.width;
+                let mut x = r.x;
+                while x < r.right() {
+                    self.pixels[(base + x) as usize] = argb;
+                    x = x + 1;
+                }
+                y = y + 1;
+            }
+            return;
+        }
+        let inv = 255 - color.a;
         while y < r.bottom() {
+            let base = y * self.width;
             let mut x = r.x;
             while x < r.right() {
-                self.blend(x, y, color);
+                let index = (base + x) as usize;
+                let dst = Color::from_argb(self.pixels[index]);
+                let nr = (color.r * color.a + dst.r * inv) / 255;
+                let ng = (color.g * color.a + dst.g * inv) / 255;
+                let nb = (color.b * color.a + dst.b * inv) / 255;
+                self.pixels[index] = Color::rgba(nr, ng, nb, 255).argb();
                 x = x + 1;
             }
             y = y + 1;
@@ -536,7 +556,7 @@ impl Image {
                 let t = if vertical {
                     if r.h <= 1 { 100 } else { (y - r.y) * 100 / (r.h - 1) }
                 } else if r.w <= 1 { 100 } else { (x - r.x) * 100 / (r.w - 1) };
-                self.set(x, y, start.mix(end, t));
+                self.pixels[(y * self.width + x) as usize] = start.mix(end, t).argb();
                 x = x + 1;
             }
             y = y + 1;
@@ -562,7 +582,7 @@ impl Image {
                 let tx = if r.w <= 1 { 100 } else { (x - r.x) * 100 / (r.w - 1) };
                 let top = top_left.mix(top_right, tx);
                 let bottom = bottom_left.mix(bottom_right, tx);
-                self.set(x, y, top.mix(bottom, ty));
+                self.pixels[(y * self.width + x) as usize] = top.mix(bottom, ty).argb();
                 x = x + 1;
             }
             y = y + 1;
@@ -588,7 +608,7 @@ impl Image {
                 let dx = x - cx;
                 let dy = y - cy;
                 let t = gui_min_i64(100, (dx * dx + dy * dy) * 100 / rr);
-                self.set(x, y, inner.mix(outer, t));
+                self.pixels[(y * self.width + x) as usize] = inner.mix(outer, t).argb();
                 x = x + 1;
             }
             y = y + 1;
@@ -632,17 +652,17 @@ impl Image {
     pub fn draw_text(&mut self, x: i64, y: i64, text: String, color: Color, scale: i64) {
         let s = gui_max_i64(1, scale);
         let lines = text.split("\n");
+        let glyphs = font_glyphs();
         let mut i = 0;
         let mut line_y = y;
         while i < lines.len() {
-            self.draw_text_line(x, line_y, lines[i].clone(), color, s);
+            self.draw_text_line(x, line_y, lines[i].clone(), color, s, &glyphs);
             line_y = line_y + gui_builtin_line_height() * s;
             i = i + 1;
         }
     }
 
-    fn draw_text_line(&mut self, x: i64, y: i64, line: String, color: Color, scale: i64) {
-        let glyphs = font_glyphs();
+    fn draw_text_line(&mut self, x: i64, y: i64, line: String, color: Color, scale: i64, glyphs: &Vec<Glyph>) {
         let bytes = line.as_bytes();
         let mut cursor = x;
         let mut i = 0;
@@ -719,20 +739,20 @@ impl Image {
     // Netpbm P3. Text-only because the standard-library host seam writes
     // text; a small capture is the intended use, not a 4K screenshot.
     pub fn to_ppm(self) -> String {
-        let mut out = format!("P3\n{} {}\n255\n", self.width, self.height);
+        let mut parts: Vec<String> = Vec::new();
+        parts.push(format!("P3\n{} {}\n255\n", self.width, self.height));
         let mut y = 0;
         while y < self.height {
-            let mut row = "".to_string();
             let mut x = 0;
             while x < self.width {
                 let c = self.get(x, y);
-                row = row + &format!("{} {} {} ", c.r, c.g, c.b);
+                parts.push(format!("{} {} {} ", c.r, c.g, c.b));
                 x = x + 1;
             }
-            out = out + &row + "\n";
+            parts.push("\n".to_string());
             y = y + 1;
         }
-        out
+        parts.join("".to_string())
     }
 }
 

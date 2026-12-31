@@ -9,6 +9,8 @@
 // Redact a secret before passing it to `format` or `format_debug`; on the
 // Python side `SecretDrop.__str__` and `__format__` return `<redacted>`.
 
+include!("std:base64");
+
 trait Display {
     fn to_display(&self) -> String;
 }
@@ -57,14 +59,13 @@ pub fn format_with<T: Display>(value: T, spec: FormatSpec) -> String {
 }
 
 pub fn format_many<T: Display>(values: Vec<T>, sep: String) -> String {
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let mut i = 0;
     while i < values.len() {
-        if i > 0 { out = out + sep.clone(); }
-        out = out + format!("{}", values[i]);
+        parts.push(format!("{}", values[i]));
         i = i + 1;
     }
-    out
+    parts.join(sep)
 }
 
 pub fn format_many_with<T: Display>(values: Vec<T>, sep: String, end: String) -> String {
@@ -124,12 +125,14 @@ fn i64_to_radix(mut value: i64, base: i64) -> String {
         return if neg { "-0".to_string() } else { "0".to_string() };
     }
     let digits = "0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     while v > 0 {
         let d = (v % base) as usize;
-        out = format!("{}{}", digits.chars()[d], out);
+        parts.push(digits.chars()[d].to_string());
         v = v / base;
     }
+    parts.reverse();
+    let out = parts.join("".to_string());
     if neg { "-".to_string() + out } else { out }
 }
 
@@ -145,17 +148,19 @@ pub fn format_i64(value: i64) -> String { value.to_string() }
 pub fn format_i64_with_sep(value: i64, sep: String) -> String {
     let neg = value < 0;
     let mut v = if neg { 0 - value } else { value };
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let mut count = 0;
-    if v == 0 { out = "0".to_string(); }
+    if v == 0 { parts.push("0".to_string()); }
     while v > 0 {
         if count > 0 && count % 3 == 0 {
-            out = sep.clone() + out;
+            parts.push(sep.clone());
         }
-        out = (v % 10).to_string() + out;
+        parts.push((v % 10).to_string());
         v = v / 10;
         count = count + 1;
     }
+    parts.reverse();
+    let out = parts.join("".to_string());
     if neg { "-".to_string() + out } else { out }
 }
 
@@ -193,20 +198,18 @@ pub fn format_i64_signed(value: i64) -> String {
 pub fn format_i64_roman(value: i64) -> String {
     if value <= 0 || value > 3999 { return value.to_string(); }
     let mut v = value;
-    let mut out = "".to_string();
-    let pairs = [("M",1000),("CM",900),("D",500),("CD",400),("C",100),("XC",90),("L",50),("XL",40),("X",10),("IX",9),("V",5),("IV",4),("I",1)];
-    // manual unroll since tuples of mixed types tricky; use arrays of values
+    let mut parts: Vec<String> = Vec::new();
     let syms = ["M","CM","D","CD","C","XC","L","XL","X","IX","V","IV","I"];
     let vals = [1000,900,500,400,100,90,50,40,10,9,5,4,1];
     let mut i = 0;
     while i < 13 {
         while v >= vals[i] {
-            out = out + syms[i];
+            parts.push(syms[i].to_string());
             v = v - vals[i];
         }
         i = i + 1;
     }
-    out
+    parts.join("".to_string())
 }
 
 pub fn format_i64_ordinal(value: i64) -> String {
@@ -271,24 +274,22 @@ pub fn format_i64_bytes(value: i64) -> String {
 }
 
 pub fn format_i64_duration_ms(value: i64) -> String {
+    if value < 0 {
+        return "-".to_string() + format_i64_duration_ms(0 - value);
+    }
     let mut ms = value;
     let hours = ms / 3600000;
     ms = ms % 3600000;
     let mins = ms / 60000;
     ms = ms % 60000;
     let secs = ms / 1000;
-    let mut out = "".to_string();
-    let mut first = true;
-    if hours > 0 { out = out + hours.to_string() + "h"; first = false; }
-    if mins > 0 {
-        if !first { out = out + " "; }
-        out = out + mins.to_string() + "m"; first = false;
-    }
+    let mut parts: Vec<String> = Vec::new();
+    if hours > 0 { parts.push(hours.to_string() + "h"); }
+    if mins > 0 { parts.push(mins.to_string() + "m"); }
     if secs > 0 || (hours == 0 && mins == 0) {
-        if !first { out = out + " "; }
-        out = out + secs.to_string() + "s";
+        parts.push(secs.to_string() + "s");
     }
-    if out.is_empty() { "0s".to_string() } else { out }
+    if parts.is_empty() { "0s".to_string() } else { parts.join(" ".to_string()) }
 }
 
 pub fn format_u64(value: i64) -> String { value.to_string() }
@@ -302,10 +303,9 @@ pub fn format_float_fixed(value: f64, decimals: i64) -> String {
     let av = if neg { 0 - scaled } else { scaled };
     let ip = av / (factor as i64);
     let fp = av % (factor as i64);
-    let mut fps = fp.to_string();
-    while fps.chars().len() < decimals as usize {
-        fps = "0" + fps;
-    }
+    let fp_text = fp.to_string();
+    let missing = decimals - (fp_text.chars().len() as i64);
+    let fps = if missing > 0 { "0".repeat(missing as usize) + fp_text } else { fp_text };
     let sign = if neg && av > 0 { "-" } else { "" };
     sign.to_string() + ip.to_string() + "." + fps
 }
@@ -428,51 +428,32 @@ pub fn format_string_escape_url(text: String) -> String {
 }
 
 pub fn format_string_escape_base64(text: String) -> String {
-    let bytes = text.as_bytes();
-    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = "".to_string();
-    let n = bytes.len();
-    let mut i = 0;
-    while i < n {
-        let b0 = bytes[i] as i64;
-        let b1 = if i + 1 < n { bytes[i + 1] as i64 } else { 0 };
-        let b2 = if i + 2 < n { bytes[i + 2] as i64 } else { 0 };
-        let i0 = b0 / 4;
-        let i1 = (b0 % 4) * 16 + b1 / 16;
-        let i2 = (b1 % 16) * 4 + b2 / 64;
-        let i3 = b2 % 64;
-        out = out + alphabet.chars()[i0 as usize].to_string();
-        out = out + alphabet.chars()[i1 as usize].to_string();
-        if i + 1 < n { out = out + alphabet.chars()[i2 as usize].to_string(); } else { out = out + "="; }
-        if i + 2 < n { out = out + alphabet.chars()[i3 as usize].to_string(); } else { out = out + "="; }
-        i = i + 3;
-    }
-    out
+    base64_encode(text.as_bytes())
 }
 pub fn format_string_escape_hex(text: String) -> String {
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         let hi = bytes[i] / 16;
         let lo = bytes[i] % 16;
         let hex = "0123456789abcdef";
-        out = out + hex.chars()[hi as usize].to_string() + hex.chars()[lo as usize].to_string();
+        parts.push(hex.chars()[hi as usize].to_string() + hex.chars()[lo as usize].to_string());
         i = i + 1;
     }
-    out
+    parts.join("".to_string())
 }
 
 pub fn format_string_escape_unicode(text: String) -> String {
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     for c in text.chars() {
         if (c as u32) > 127 {
-            out = out + format!("\\u{:04x}", c as u32);
+            parts.push(format!("\\u{:04x}", c as u32));
         } else {
-            out = out + c.to_string();
+            parts.push(c.to_string());
         }
     }
-    out
+    parts.join("".to_string())
 }
 
 pub fn format_string_wrap(text: String, width: i64) -> String {
@@ -640,75 +621,63 @@ pub fn format_string_spaces_to_tabs(text: String, width: i64) -> String {
 
 // ---- D. containers ----
 pub fn format_list<T: Display>(values: Vec<T>, sep: String) -> String {
-    let mut out = "[".to_string();
-    let mut first = true;
+    let mut parts: Vec<String> = Vec::new();
     for v in values {
-        if !first { out = out + sep.clone(); }
-        out = out + format!("{}", v);
-        first = false;
+        parts.push(format!("{}", v));
     }
-    out + "]"
+    "[" + parts.join(sep) + "]"
 }
 
 pub fn format_list_pretty<T: Display>(values: Vec<T>, indent: i64) -> String {
     let pad = " ".repeat(indent as usize);
-    let mut out = "[\n".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let n = values.len();
     let mut i: i64 = 0;
     for v in values {
-        out = out + pad.clone() + format!("{}", v);
-        if i + 1 < n as i64 { out = out + ","; }
-        out = out + "\n";
+        let comma = if i + 1 < n as i64 { "," } else { "" };
+        parts.push(pad.clone() + format!("{}", v) + comma + "\n");
         i = i + 1;
     }
-    out + "]"
+    "[\n" + parts.join("") + "]"
 }
 
 pub fn format_list_numbered<T: Display>(values: Vec<T>) -> String {
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let mut i: i64 = 0;
     for v in values {
-        if i > 0 { out = out + "\n"; }
-        out = out + (i + 1).to_string() + ". " + format!("{}", v);
+        parts.push((i + 1).to_string() + ". " + format!("{}", v));
         i = i + 1;
     }
-    out
+    parts.join("\n".to_string())
 }
 
 pub fn format_list_bulleted<T: Display>(values: Vec<T>, bullet: String) -> String {
-    let mut out = "".to_string();
-    let mut first = true;
+    let mut parts: Vec<String> = Vec::new();
     for v in values {
-        if !first { out = out + "\n"; }
-        out = out + bullet.clone() + " " + format!("{}", v);
-        first = false;
+        parts.push(bullet.clone() + " " + format!("{}", v));
     }
-    out
+    parts.join("\n".to_string())
 }
 
 pub fn format_map(pairs: Vec<(String, String)>) -> String {
-    let mut out = "{".to_string();
-    let mut first = true;
+    let mut parts: Vec<String> = Vec::new();
     for p in pairs {
-        if !first { out = out + ", "; }
-        out = out + p.0 + ": " + p.1;
-        first = false;
+        parts.push(p.0 + ": " + p.1);
     }
-    out + "}"
+    "{" + parts.join(", ".to_string()) + "}"
 }
 
 pub fn format_map_pretty(pairs: Vec<(String, String)>, indent: i64) -> String {
     let pad = " ".repeat(indent as usize);
-    let mut out = "{\n".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let n = pairs.len();
     let mut i: i64 = 0;
     for p in pairs {
-        out = out + pad.clone() + p.0 + ": " + p.1;
-        if i + 1 < n as i64 { out = out + ","; }
-        out = out + "\n";
+        let comma = if i + 1 < n as i64 { "," } else { "" };
+        parts.push(pad.clone() + p.0 + ": " + p.1 + comma + "\n");
         i = i + 1;
     }
-    out + "}"
+    "{\n" + parts.join("") + "}"
 }
 
 pub fn format_map_sorted(pairs: Vec<(String, String)>) -> String {
@@ -732,23 +701,17 @@ pub fn format_map_sorted(pairs: Vec<(String, String)>) -> String {
 }
 
 pub fn format_tuple<T: Display>(values: Vec<T>) -> String {
-    let mut out = "(".to_string();
-    let mut first = true;
+    let mut parts: Vec<String> = Vec::new();
     for v in values {
-        if !first { out = out + ", "; }
-        out = out + format!("{}", v);
-        first = false;
+        parts.push(format!("{}", v));
     }
-    out + ")"
+    "(" + parts.join(", ".to_string()) + ")"
 }
 
 pub fn format_set<T: Display>(values: Vec<T>) -> String {
     // dedup preserving first occurrence
     let mut seen: Vec<String> = [].to_vec();
-    let mut unique: Vec<T> = [].to_vec();
-    // cannot easily compare T; fall back to string key
-    let mut out = "{".to_string();
-    let mut first = true;
+    let mut parts: Vec<String> = Vec::new();
     for v in values {
         let key = format!("{}", v);
         let mut dup = false;
@@ -757,11 +720,9 @@ pub fn format_set<T: Display>(values: Vec<T>) -> String {
         }
         if dup { continue; }
         seen.push(key);
-        if !first { out = out + ", "; }
-        out = out + format!("{}", v);
-        first = false;
+        parts.push(format!("{}", v));
     }
-    out + "}"
+    "{" + parts.join(", ".to_string()) + "}"
 }
 
 pub fn format_stack<T: Display>(values: Vec<T>) -> String { format_list(values, ", ".to_string()) }
@@ -795,21 +756,21 @@ pub fn format_table(rows: Vec<Vec<String>>) -> String {
         }
         r = r + 1;
     }
-    let mut out = "".to_string();
+    let mut lines: Vec<String> = Vec::new();
     r = 0;
     while r < rows.len() {
+        let mut cells: Vec<String> = Vec::new();
         c = 0;
         while c < ncols {
             let cell = if c < rows[r].len() { rows[r][c].clone() } else { "".to_string() };
             let pad = widths[c] - (cell.chars().len() as i64);
-            if c > 0 { out = out + "  "; }
-            out = out + cell + " ".repeat(pad as usize);
+            cells.push(cell + " ".repeat(pad as usize));
             c = c + 1;
         }
-        if r + 1 < rows.len() { out = out + "\n"; }
+        lines.push(cells.join("  ".to_string()));
         r = r + 1;
     }
-    out
+    lines.join("\n".to_string())
 }
 
 pub fn format_table_bordered(rows: Vec<Vec<String>>) -> String {
@@ -821,67 +782,54 @@ pub fn format_table_bordered(rows: Vec<Vec<String>>) -> String {
 pub fn format_table_markdown(rows: Vec<Vec<String>>) -> String {
     if rows.is_empty() { return "".to_string(); }
     let ncols = rows[0].len();
-    let mut out = "".to_string();
-    // header
+    let mut lines: Vec<String> = Vec::new();
+    let mut header: Vec<String> = Vec::new();
     let mut c = 0;
     while c < ncols {
-        if c > 0 { out = out + " | "; }
-        out = out + rows[0][c];
+        header.push(rows[0][c].clone());
         c = c + 1;
     }
-    out = out + "\n";
+    lines.push(header.join(" | ".to_string()));
+    let mut rule: Vec<String> = Vec::new();
     c = 0;
     while c < ncols {
-        if c > 0 { out = out + " | "; }
-        out = out + "---";
+        rule.push("---".to_string());
         c = c + 1;
     }
-    out = out + "\n";
+    lines.push(rule.join(" | ".to_string()));
     let mut r = 1;
     while r < rows.len() {
+        let mut row_cells: Vec<String> = Vec::new();
         c = 0;
         while c < ncols {
-            if c > 0 { out = out + " | "; }
             let cell = if c < rows[r].len() { rows[r][c].clone() } else { "".to_string() };
-            out = out + cell;
+            row_cells.push(cell);
             c = c + 1;
         }
-        if r + 1 < rows.len() { out = out + "\n"; }
+        lines.push(row_cells.join(" | ".to_string()));
         r = r + 1;
     }
-    out
+    lines.join("\n".to_string())
 }
 
 pub fn format_grid(rows: Vec<Vec<String>>) -> String { format_table(rows) }
 pub fn format_csv(rows: Vec<Vec<String>>) -> String {
-    let mut out = "".to_string();
+    let mut lines: Vec<String> = Vec::new();
     let mut r = 0;
     while r < rows.len() {
-        let mut c = 0;
-        while c < rows[r].len() {
-            if c > 0 { out = out + ","; }
-            out = out + rows[r][c];
-            c = c + 1;
-        }
-        if r + 1 < rows.len() { out = out + "\n"; }
+        lines.push(rows[r].join(",".to_string()));
         r = r + 1;
     }
-    out
+    lines.join("\n".to_string())
 }
 pub fn format_tsv(rows: Vec<Vec<String>>) -> String {
-    let mut out = "".to_string();
+    let mut lines: Vec<String> = Vec::new();
     let mut r = 0;
     while r < rows.len() {
-        let mut c = 0;
-        while c < rows[r].len() {
-            if c > 0 { out = out + "\t"; }
-            out = out + rows[r][c];
-            c = c + 1;
-        }
-        if r + 1 < rows.len() { out = out + "\n"; }
+        lines.push(rows[r].join("\t".to_string()));
         r = r + 1;
     }
-    out
+    lines.join("\n".to_string())
 }
 pub fn format_json_like(value: String) -> String { value }
 
@@ -891,21 +839,34 @@ pub fn format_duration_ms_short(ms: i64) -> String {
     format_duration_ms(ms).replace(" ", "")
 }
 pub fn format_duration_ms_precise(ms: i64) -> String {
+    if ms < 0 {
+        return "-".to_string() + format_duration_ms_precise(0 - ms);
+    }
     let hours = ms / 3600000;
     let rem = ms % 3600000;
     let mins = rem / 60000;
     let rem2 = rem % 60000;
     let secs = rem2 / 1000;
     let millis = rem2 % 1000;
-    let mut out = "".to_string();
-    if hours > 0 { out = out + hours.to_string() + "h "; }
-    if mins > 0 || hours > 0 { out = out + mins.to_string() + "m "; }
-    out = out + secs.to_string() + "." + format_zero_padded(millis, 3) + "s";
-    out.trim().to_string()
+    let mut parts: Vec<String> = Vec::new();
+    if hours > 0 { parts.push(hours.to_string() + "h"); }
+    if mins > 0 || hours > 0 { parts.push(mins.to_string() + "m"); }
+    parts.push(secs.to_string() + "." + format_zero_padded(millis, 3) + "s");
+    parts.join(" ".to_string())
 }
 pub fn format_duration_days(days: i64) -> String { days.to_string() + "d" }
 
 fn is_leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) }
+
+fn fmt_floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b;
+    let r = a % b;
+    if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+fn fmt_floor_mod(a: i64, b: i64) -> i64 {
+    a - fmt_floor_div(a, b) * b
+}
 
 pub fn format_timestamp_unix(seconds: i64) -> String {
     // ISO 8601 UTC
@@ -918,7 +879,7 @@ pub fn format_timestamp_unix_date(seconds: i64) -> String {
 }
 
 pub fn format_timestamp_unix_time(seconds: i64) -> String {
-    let s = seconds % 86400;
+    let s = fmt_floor_mod(seconds, 86400);
     let h = s / 3600;
     let m = (s % 3600) / 60;
     let sec = s % 60;
@@ -938,19 +899,18 @@ pub fn format_timestamp_unix_utc(seconds: i64) -> String {
 }
 
 fn unix_to_ymd(seconds: i64) -> (i64, i64, i64) {
-    // civil from days
-    let mut days = seconds / 86400;
+    let days = fmt_floor_div(seconds, 86400);
     let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let era = fmt_floor_div(z, 146097);
     let doe = z - era * 146097;
-    let yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365*yoe + yoe/4 - yoe/100);
-    let mp = (5*doy + 2)/153;
-    let d = doy - (153*mp+2)/5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let base_year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { base_year + 1 } else { base_year };
+    (year, month, day)
 }
 
 pub fn format_timestamp_unix_relative(seconds: i64, now: i64) -> String {
@@ -1004,14 +964,17 @@ pub fn format_date_short(year: i64, month: i64, day: i64) -> String {
 
 // ---- F. paths/identifiers ----
 pub fn format_path_join(parts: Vec<String>) -> String {
-    let mut out = "".to_string();
+    let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < parts.len() {
-        if i > 0 && !out.ends_with("/") { out = out + "/"; }
-        out = out + parts[i];
+        if i > 0 && !out.is_empty() {
+            let last = out[out.len() - 1].clone();
+            if !last.ends_with("/") { out.push("/".to_string()); }
+        }
+        out.push(parts[i].clone());
         i = i + 1;
     }
-    out
+    out.join("".to_string())
 }
 pub fn format_path_basename(path: String) -> String {
     let parts = path.split("/");
