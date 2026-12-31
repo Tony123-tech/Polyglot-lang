@@ -17255,6 +17255,10 @@ class Translator:
         self._temp_counter += 1
         subject = ast.Name(id=temp_name, ctx=ast.Load())
         missing = missing_match_variants(m, scrutinee_type)
+        # A match whose every arm is guarded (SPEC 4.2.3) has no static
+        # fallback, so it is non-exhaustive even for scalar scrutinees.
+        if not missing and not any(arm.guard is None for arm in m.arms):
+            missing = (scrutinee_type or "value",)
         node: ast.expr = (
             ast.Call(
                 func=ast.Name(
