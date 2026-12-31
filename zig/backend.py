@@ -3571,6 +3571,15 @@ fn PolyVec(comptime T: type) type {
         if isinstance(expr, Continue):
             return "continue"
         if isinstance(expr, Try):
+            inner = self._infer_type(expr.expr)
+            if inner.startswith("?"):
+                label = self._next_label("blk")
+                storage = f"__q_{self._label}"
+                return (
+                    f"{label}: {{ const {storage} = {self._emit_expr(expr.expr)}; "
+                    f"if ({storage} == null) return null; "
+                    f"break :{label} {storage}.?; }}"
+                )
             return f"try {self._emit_expr(expr.expr)}"
         if isinstance(expr, Await):
             return self._emit_expr(expr.expr)
