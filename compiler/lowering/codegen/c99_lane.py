@@ -132,6 +132,18 @@ static char *_pl_upper(const char *text) {
 
 """
 
+_CONCAT_HELPER = """/* String concatenation: a fresh malloc'd buffer holding a+b. */
+static char *_pl_str_concat(const char *left, const char *right) {
+    size_t ll = strlen(left);
+    size_t rl = strlen(right);
+    char *out = (char *)malloc(ll + rl + 1);
+    memcpy(out, left, ll);
+    memcpy(out + ll, right, rl + 1);
+    return out;
+}
+
+"""
+
 
 _F64_HELPER = """/* `{}` on an f64 prints the way the reference does: the shortest decimal that
    still round-trips, written in fixed notation unless the decimal exponent is
@@ -259,6 +271,7 @@ class C99Lane(Lane):
         self.uses_upper = False
         self.uses_cast_check = False
         self.uses_string_conversion = False
+        self.uses_string_concat = False
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -401,6 +414,7 @@ class C99Lane(Lane):
         self.uses_upper = False
         self.uses_cast_check = False
         self.uses_string_conversion = False
+        self.uses_string_concat = False
         self.temps = 0
         # Flatten `mod` blocks so their items share the same namespace.
         items: list = []
@@ -506,6 +520,7 @@ class C99Lane(Lane):
         parts.append(_HELPERS if self.uses_upper else "")
         parts.append(_CAST_HELPER if self.uses_cast_check else "")
         parts.append(_CONVERSION_HELPER if self.uses_string_conversion else "")
+        parts.append(_CONCAT_HELPER if self.uses_string_concat else "")
         if self.protos:
             parts.append("")
             parts.extend(f"{proto};" for proto in self.protos)
@@ -1246,6 +1261,9 @@ class C99Lane(Lane):
             # `==` on strings is value equality, not pointer identity.
             same = f"(strcmp({left}, {right}) == 0)"
             return same if op == "==" else f"(!{same})"
+        if op == "+" and left_ty.kind == "str" and (expr.right.ty or Ty("unknown")).kind == "str":
+            self.uses_string_concat = True
+            return f"_pl_str_concat({left}, {right})"
         return f"({left} {op} {right})"
 
     def expr_call(self, expr: irl.ECall) -> str:

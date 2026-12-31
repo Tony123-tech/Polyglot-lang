@@ -29,7 +29,7 @@
 
 | ID | 項目 | 類 | 現況 | 理由 | 替代／處理 |
 |---|---|---|---|---|---|
-| EX-010 | `String` `+` 串接 | B | 未降階 | 需要 arena 或手動 buffer 管理 | P2 前置：先做 `String` builder |
+| EX-010 | `String` `+` 串接 | B | 已撤銷（c99） | c99 lane 用 `_pl_str_concat`（malloc + memcpy）產生新 buffer | 2026-12-30 tranche |
 | EX-011 | `Vec` 迭代、非 range 迭代器 | B | 未降階 | 迭代器抽象未建模 | P3 |
 | EX-012 | `Vec` 非 scalar／泛型元素 | B | 未降階 | 元素 size 唔定 | P3（配單態化） |
 | EX-013 | struct／enum／`Option`／`Result` 跨 FFI 邊界 | A | 未降階 | C ABI 無統一聚合表示 | 只在本機用，唔 export |
