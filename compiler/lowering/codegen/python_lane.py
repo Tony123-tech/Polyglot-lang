@@ -2448,8 +2448,101 @@ class PythonLane(Lane):
             rendered = ", ".join(self.expr(arg) for arg in expr.args)
             return f"_pl_join({rendered})"
         if name == "select":
-            raise self.refuse(expr, "`select!` is not yet lowered by this lane")
+            return self._emit_select(expr)
         raise self.refuse(expr, f"the `{expr.path}` macro has no lowering")
+
+    def _split_top_level(self, text: str, sep: str) -> list[str]:
+        """Split *text* on *sep* at paren/brace depth zero."""
+        parts: list[str] = []
+        current: list[str] = []
+        depth = 0
+        i = 0
+        n = len(text)
+        while i < n:
+            char = text[i]
+            if char in "({[":
+                depth += 1
+                current.append(char)
+            elif char in ")}]":
+                depth = max(0, depth - 1)
+                current.append(char)
+            elif depth == 0 and text.startswith(sep, i):
+                parts.append("".join(current))
+                current = []
+                i += len(sep)
+                continue
+            else:
+                current.append(char)
+            i += 1
+        if current:
+            parts.append("".join(current))
+        return [p.strip() for p in parts if p.strip()]
+
+    def _fragment_ir(self, text: str):
+        """Lower a Polyglot expression fragment to a shared IR node."""
+        from compiler.core.lexer import Lexer
+        from compiler.core.parser import Parser
+        from compiler.lowering import ir as irl
+        from compiler.lowering import lower as _lower
+        from compiler.lowering import types as _types
+
+        tokens = Lexer(text).lex()
+        parser = Parser(tokens)
+        ast_expr = parser.parse_expr()
+        node = _lower._expr(ast_expr)
+        # Type-annotate using a synthetic module so method dispatch and casts
+        # see the real function/value types where possible.  The fragment is
+        # wrapped in a function so the annotator has a valid container; its
+        # parameters are empty, so free names stay unknown but still emit.
+        import copy
+        module = copy.copy(self.module)
+        # shallow copy items list
+        module.items = list(self.module.items)
+        synth = irl.IFn(
+            name="__select_frag",
+            params=[],
+            ret=None,
+            body=irl.Block(stmts=[], tail=node),
+            loc=node.loc,
+        )
+        module.items = module.items + [synth]
+        _types.annotate(module)
+        # extract the annotated tail from the synthetic function
+        synth_fn = module.items[-1]
+        return synth_fn.body.tail
+
+    def _emit_select(self, expr: irl.EMacro) -> str:
+        raw = expr.raw if isinstance(expr.raw, str) else ""
+        if raw is None:
+            raw = ""
+        arms_text = self._split_top_level(raw, ",")
+        arm_strs: list[str] = []
+        for arm in arms_text:
+            halves = self._split_top_level(arm, "=>")
+            if len(halves) != 2:
+                raise self.refuse(expr, f"`select!` arm `{arm}` has no `=>` handler")
+            binding_parts = self._split_top_level(halves[0], "=")
+            if len(binding_parts) != 2:
+                raise self.refuse(
+                    expr, f"`select!` arm `{arm}` must bind a name: `name = future => ...`"
+                )
+            name = binding_parts[0].strip()
+            if not name.isidentifier():
+                raise self.refuse(
+                    expr, f"`select!` arm `{arm}` must bind an identifier"
+                )
+            future_text = binding_parts[1].strip()
+            handler_text = halves[1].strip()
+            future_ir = self._fragment_ir(future_text)
+            handler_ir = self._fragment_ir(handler_text)
+            future_py = self.expr(future_ir)
+            handler_py = self.expr(handler_ir)
+            arm_strs.append(
+                f"({future_py}, lambda {name}: {handler_py})"
+            )
+        if not arm_strs:
+            raise self.refuse(expr, "`select!` needs at least one arm")
+        return f"await _pl_select([{', '.join(arm_strs)}])"
 
     def try_is_option(self, expr: irl.ETryOp) -> bool:
         ty = expr.expr.ty if expr.expr is not None else None

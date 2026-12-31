@@ -63,17 +63,10 @@ def test_reference_backend_matches_recorded_stdout(name: str) -> None:
     assert result.stdout == EXPECTED[name]
 
 
-SELECT_REFUSED_IN_PYTHON = {"select_first"}
-
-
 @pytest.mark.parametrize("name", sorted(EXPECTED))
 def test_python_lane_matches_reference(name: str) -> None:
     path = CASES / f"{name}.poly"
     module = driver.lower_text(path.read_text(encoding="utf-8"))
-    if name in SELECT_REFUSED_IN_PYTHON:
-        with pytest.raises(NotLowered):
-            PythonLane().emit(module)
-        return
     text = PythonLane().emit(module)
     finished = subprocess.run(
         [sys.executable, "-c", text],
