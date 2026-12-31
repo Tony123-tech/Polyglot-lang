@@ -5674,15 +5674,15 @@ fn _poly_str_replace(s: []const u8, old: []const u8, new: []const u8) []const u8
 }
 
 fn _poly_str_replacen(s: []const u8, old: []const u8, new: []const u8, n: anytype) []const u8 {
-    const count: usize = @intCast(n);
-    if (count == 0 or old.len == 0) return _poly_alloc.dupe(u8, s) catch pg_oom("out of memory");
-    const cap = s.len + count * new.len;
+    const _poly_count: usize = @intCast(n);
+    if (_poly_count == 0 or old.len == 0) return _poly_alloc.dupe(u8, s) catch pg_oom("out of memory");
+    const cap = s.len + _poly_count * new.len;
     const buf = _poly_alloc.alloc(u8, cap) catch pg_oom("out of memory");
     var len: usize = 0;
     var i: usize = 0;
     var replaced: usize = 0;
     while (i < s.len) {
-        if (replaced < count and i + old.len <= s.len and std.mem.eql(u8, s[i .. i + old.len], old)) {
+        if (replaced < _poly_count and i + old.len <= s.len and std.mem.eql(u8, s[i .. i + old.len], old)) {
             @memcpy(buf[len .. len + new.len], new);
             len += new.len;
             i += old.len;
