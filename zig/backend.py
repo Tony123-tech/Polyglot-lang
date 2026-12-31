@@ -3319,7 +3319,7 @@ fn PolyVec(comptime T: type) type {
             operator = "..." if pattern.inclusive else ".."
             return f"{start}{operator}{end}"
         if isinstance(pattern, PatBinding):
-            return f"{pattern.name} @ {self._emit_pattern(pattern.inner)}"
+            return self._emit_pattern(pattern.inner)
         if isinstance(pattern, PatRef):
             return self._emit_pattern(pattern.inner)
         if isinstance(pattern, PatRest):
@@ -3403,6 +3403,10 @@ fn PolyVec(comptime T: type) type {
             if pattern.name == "_":
                 return ""
             return f" |{pattern.name}|"
+        if isinstance(pattern, PatBinding):
+            if pattern.name not in {"_", ""}:
+                return f" |{pattern.name}|"
+            return self._emit_capture(pattern.inner)
         return ""
 
     @staticmethod
@@ -4664,14 +4668,27 @@ fn PolyVec(comptime T: type) type {
         lines.append("}")
         return " ".join(lines)
 
-    def _emit_guarded_match(self, subject: str, subject_type: str, expr: MatchExpr) -> str:
+    def _emit_guarded_result_match(self, subject: str, subject_type: str, expr: MatchExpr) -> str:
         label = self._next_label("blk")
-        lines = [f"{label}: {{"]
-        for arm in expr.arms:
-            pattern = self._emit_pattern(arm.pattern)
-            capture = self._emit_capture(arm.pattern)
+        is_result = "!" in subject_type and not subject_type.startswith("?")
+        payload_type = subject_type.split("!", 1)[-1].strip() if is_result else subject_type
+        err_type = self._expr_result_err(expr.scrutinee)
+        err_global = self._error_global(err_type) if err_type else None
+        ok_arms = [
+            arm for arm in expr.arms
+            if isinstance(arm.pattern, PatEnum)
+            and str(getattr(arm.pattern, "path", "")).split("::")[-1] == "Ok"
+        ]
+        err_arms = [arm for arm in expr.arms if arm not in ok_arms]
+        ok_rendered = []
+        for arm in ok_arms:
             saved = dict(self._locals)
-            self._register_pattern_bindings(arm.pattern, subject_type, self._locals)
+            bind_name = None
+            if arm.pattern.args and isinstance(arm.pattern.args[0], (PatIdent, PatBinding)):
+                name = arm.pattern.args[0].name
+                if name not in {"_", ""}:
+                    bind_name = name
+                    self._locals[name] = payload_type
             guard = self._emit_expr(arm.guard) if arm.guard is not None else None
             body = (
                 self._render_block_expr(arm.body)
@@ -4679,25 +4696,266 @@ fn PolyVec(comptime T: type) type {
                 else self._emit_expr(arm.body)
             )
             self._locals = saved
-            if pattern in {"_", "else"} or (isinstance(pattern, str) and pattern.isidentifier()):
-                cond = "true"
+            ok_rendered.append((bind_name, guard, body))
+        err_rendered = []
+        for arm in err_arms:
+            saved = dict(self._locals)
+            bind_name = None
+            if isinstance(arm.pattern, PatEnum) and arm.pattern.args:
+                a0 = arm.pattern.args[0]
+                if isinstance(a0, (PatIdent, PatBinding)) and a0.name not in {"_", ""}:
+                    bind_name = a0.name
+            if bind_name and bind_name not in {"_", ""}:
+                self._locals[bind_name] = err_type if err_type else "PillarError"
+            guard = self._emit_expr(arm.guard) if arm.guard is not None else None
+            body = (
+                self._render_block_expr(arm.body)
+                if isinstance(arm.body, Block)
+                else self._emit_expr(arm.body)
+            )
+            self._locals = saved
+            err_rendered.append((bind_name, guard, body))
+        lines = [f"{label}: {{"]
+        lines.append(f"    if ({subject}) |__pg_ok| {{")
+        _ok_has_unguarded = any(g is None for _, g, _ in ok_rendered)
+        for bind_name, guard, body in ok_rendered:
+            lines.append("        {")
+            if bind_name and bind_name not in {"_", ""}:
+                lines.append(f"            const {bind_name} = __pg_ok;")
+                if not ((guard is not None and bind_name in guard) or (bind_name in body)):
+                    lines.append(f"            _ = {bind_name};")
+            if guard is not None:
+                lines.append(f"            if ({guard}) break :{label} ({body});")
             else:
-                cond = f"({subject} == {pattern})"
-            bind_code = ""
-            if capture:
-                name = capture.strip().strip("|").strip()
-                if name and name not in {"_", ""}:
-                    bind_code = f"const {name} = {subject};"
+                lines.append(f"            break :{label} ({body});")
+            lines.append("        }")
+        if not _ok_has_unguarded:
+            lines.append('        @panic("no match");')
+        lines.append("    } else |_| {")
+        _err_has_unguarded = any(g is None for _, g, _ in err_rendered)
+        for bind_name, guard, body in err_rendered:
+            lines.append("        {")
+            if bind_name and bind_name not in {"_", ""}:
+                if err_global is not None:
+                    lines.append(f"            const {bind_name} = {err_global};")
+                else:
+                    lines.append(f"            const {bind_name} = __pg_err;")
+                if not ((guard is not None and bind_name in guard) or (bind_name in body)):
+                    lines.append(f"            _ = {bind_name};")
+            if guard is not None:
+                lines.append(f"            if ({guard}) break :{label} ({body});")
+            else:
+                lines.append(f"            break :{label} ({body});")
+            lines.append("        }")
+        if not _err_has_unguarded:
+            lines.append('        @panic("no match");')
+        lines.append("    }")
+        lines.append("}")
+        return " ".join(lines)
+
+    def _zig_pattern_cond(self, subject: str, pat: Any) -> str:
+        if isinstance(pat, (PatWildcard, PatIdent)):
+            return "true"
+        if isinstance(pat, PatLiteral):
+            return f"{subject} == {self._emit_expr(pat.value)}"
+        if isinstance(pat, PatPath):
+            path = self._emit_path_text(pat.path, switch_pattern=True)
+            if not path.startswith("."):
+                path = "." + path
+            return f"{subject} == {path}"
+        if isinstance(pat, PatRange):
+            parts: list[str] = []
+            if pat.start is not None:
+                parts.append(f"{subject} >= {self._emit_expr(pat.start)}")
+            if pat.end is not None:
+                op = "<=" if pat.inclusive else "<"
+                parts.append(f"{subject} {op} {self._emit_expr(pat.end)}")
+            return " and ".join(parts) if parts else "true"
+        if isinstance(pat, PatOr):
+            conds = [self._zig_pattern_cond(subject, alt) for alt in pat.alts]
+            return "(" + " or ".join(conds) + ")"
+        if isinstance(pat, PatBinding):
+            return self._zig_pattern_cond(subject, pat.inner)
+        if isinstance(pat, PatEnum):
+            parts = pat.path.split("::")
+            variant = parts[-1]
+            cond = f"{subject} == .{variant}"
+            enum_name = parts[0] if len(parts) == 2 else None
+            payload_types = self._enum_variant_payload_types.get(
+                (enum_name, variant), []
+            )
+            if payload_types and pat.args:
+                if len(payload_types) == 1:
+                    accessor = f"{subject}.{variant}"
+                    child_cond = self._zig_pattern_cond(accessor, pat.args[0])
+                    if child_cond != "true":
+                        cond = f"({cond}) and ({child_cond})"
+                else:
+                    for idx, arg in enumerate(pat.args):
+                        accessor = f"{subject}.{variant}.f{idx}"
+                        child_cond = self._zig_pattern_cond(accessor, arg)
+                        if child_cond != "true":
+                            cond = f"({cond}) and ({child_cond})"
+            return cond
+        if isinstance(pat, PatStruct):
+            cond = "true"
+            for fname, child in pat.fields:
+                accessor = f"{subject}.{fname}"
+                child_cond = self._zig_pattern_cond(accessor, child)
+                if child_cond == "true":
+                    continue
+                cond = (
+                    child_cond if cond == "true" else f"({cond}) and ({child_cond})"
+                )
+            return cond
+        if isinstance(pat, PatTuple):
+            # Best-effort: length equality plus element conditions.
+            conds: list[str] = []
+            # Zig tuples are anonymous structs; indexing works at runtime.
+            has_rest = any(
+                isinstance(e, PatRest)
+                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+                for e in pat.elems
+            )
+            fixed = [e for e in pat.elems if not (
+                isinstance(e, PatRest)
+                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+            )]
+            if not has_rest:
+                conds.append(f"{subject}.len == {len(fixed)}")
+            else:
+                conds.append(f"{subject}.len >= {len(fixed)}")
+            for idx, child in enumerate(fixed):
+                accessor = f"{subject}[{idx}]"
+                child_cond = self._zig_pattern_cond(accessor, child)
+                if child_cond != "true":
+                    conds.append(child_cond)
+            return " and ".join(conds) if conds else "true"
+        if isinstance(pat, PatSlice):
+            # Vec subject
+            conds = []
+            has_rest = any(
+                isinstance(e, PatRest)
+                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+                for e in pat.elems
+            )
+            fixed = [e for e in pat.elems if not (
+                isinstance(e, PatRest)
+                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+            )]
+            if not has_rest:
+                conds.append(f"{subject}.count() == {len(fixed)}")
+            else:
+                conds.append(f"{subject}.count() >= {len(fixed)}")
+            for idx, child in enumerate(fixed):
+                accessor = f"{subject}.at(@as(usize, @intCast({idx})))"
+                child_cond = self._zig_pattern_cond(accessor, child)
+                if child_cond != "true":
+                    conds.append(child_cond)
+            return " and ".join(conds) if conds else "true"
+        if isinstance(pat, PatRest):
+            return "true"
+        if isinstance(pat, PatRef):
+            return self._zig_pattern_cond(subject, pat.inner)
+        if type(pat).__name__ == "PatBox":
+            return self._zig_pattern_cond(subject, pat.inner)
+        return "true"
+
+    def _zig_pattern_bindings(self, subject: str, pat: Any) -> list[str]:
+        out: list[str] = []
+        if isinstance(pat, PatIdent):
+            if pat.name not in {"_", ""}:
+                out.append(f"const {pat.name} = {subject};")
+            return out
+        if isinstance(pat, PatBinding):
+            if pat.name not in {"_", ""}:
+                out.append(f"const {pat.name} = {subject};")
+            out.extend(self._zig_pattern_bindings(subject, pat.inner))
+            return out
+        if isinstance(pat, PatEnum):
+            parts = pat.path.split("::")
+            variant = parts[-1]
+            enum_name = parts[0] if len(parts) == 2 else None
+            payload_types = self._enum_variant_payload_types.get(
+                (enum_name, variant), []
+            )
+            if payload_types and pat.args:
+                if len(payload_types) == 1:
+                    accessor = f"{subject}.{variant}"
+                    out.extend(self._zig_pattern_bindings(accessor, pat.args[0]))
+                else:
+                    for idx, arg in enumerate(pat.args):
+                        accessor = f"{subject}.{variant}.f{idx}"
+                        out.extend(self._zig_pattern_bindings(accessor, arg))
+            return out
+        if isinstance(pat, PatStruct):
+            for fname, child in pat.fields:
+                accessor = f"{subject}.{fname}"
+                out.extend(self._zig_pattern_bindings(accessor, child))
+            return out
+        if isinstance(pat, PatTuple):
+            fixed = [e for e in pat.elems if not (
+                isinstance(e, PatRest)
+                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+            )]
+            for idx, child in enumerate(fixed):
+                accessor = f"{subject}[{idx}]"
+                out.extend(self._zig_pattern_bindings(accessor, child))
+            # rest binding
+            for e in pat.elems:
+                if isinstance(e, PatBinding) and isinstance(e.inner, PatRest):
+                    # tail slice: compute at runtime not simple; skip binding for now
+                    pass
+            return out
+        if isinstance(pat, PatSlice):
+            fixed = [e for e in pat.elems if not (
+                isinstance(e, PatRest)
+                or (isinstance(e, PatBinding) and isinstance(e.inner, PatRest))
+            )]
+            for idx, child in enumerate(fixed):
+                accessor = f"{subject}.at(@as(usize, @intCast({idx})))"
+                out.extend(self._zig_pattern_bindings(accessor, child))
+            return out
+        if isinstance(pat, PatOr):
+            # bindings from first alternative
+            if pat.alts:
+                out.extend(self._zig_pattern_bindings(subject, pat.alts[0]))
+            return out
+        if isinstance(pat, (PatWildcard, PatLiteral, PatPath, PatRange, PatRest, PatRef, PatConst)) or type(pat).__name__ == "PatBox":
+            if type(pat).__name__ == "PatBox":
+                return self._zig_pattern_bindings(subject, pat.inner)
+            return out
+        return out
+
+    def _emit_guarded_match(self, subject: str, subject_type: str, expr: MatchExpr) -> str:
+        label = self._next_label("blk")
+        lines = [f"{label}: {{"]
+        has_unguarded = any(arm.guard is None for arm in expr.arms)
+        for arm in expr.arms:
+            cond = self._zig_pattern_cond(subject, arm.pattern)
+            saved = dict(self._locals)
+            self._register_pattern_bindings(arm.pattern, subject_type, self._locals)
+            bind_stmts = self._zig_pattern_bindings(subject, arm.pattern)
+            guard = self._emit_expr(arm.guard) if arm.guard is not None else None
+            body = (
+                self._render_block_expr(arm.body)
+                if isinstance(arm.body, Block)
+                else self._emit_expr(arm.body)
+            )
+            self._locals = saved
             lines.append(f"    if ({cond}) {{")
-            if bind_code:
-                lines.append(f"        {bind_code}")
+            for bs in bind_stmts:
+                lines.append(f"        {bs}")
+                if bs.startswith("const "):
+                    name = bs.split()[1]
+                    if not ((guard is not None and name in guard) or (name in body)):
+                        lines.append(f"        _ = {name};")
             if guard is not None:
                 lines.append(f"        if ({guard}) break :{label} ({body});")
             else:
                 lines.append(f"        break :{label} ({body});")
             lines.append("    }")
-        if not any(arm.guard is None for arm in expr.arms):
-            lines.append('    @panic("no match");')
+        lines.append('    @panic("no match");')
         lines.append("}")
         return " ".join(lines)
 
@@ -4748,7 +5006,9 @@ fn PolyVec(comptime T: type) type {
         self, subject: str, subject_type: str, expr: MatchExpr
     ) -> str:
         if any(arm.guard is not None for arm in expr.arms):
-            return self._emit_guarded_option_match(subject, subject_type, expr)
+            if subject_type.startswith("?"):
+                return self._emit_guarded_option_match(subject, subject_type, expr)
+            return self._emit_guarded_result_match(subject, subject_type, expr)
         some_arm = None
         none_arm = None
         err_arm = None
