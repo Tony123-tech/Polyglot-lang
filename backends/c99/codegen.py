@@ -538,6 +538,8 @@ class CCodeGen:
     #: Union declarations, kept in their own map because their fields overlap.
     _unions: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     _skipped_types: set[str] = field(default_factory=set)
+    #: Skipped stdlib helper -> the reason it could not be emitted.
+    _skipped_reasons: dict[str, C99UnsupportedError] = field(default_factory=dict)
     _foreign_names: set[str] = field(default_factory=set)
     #: Top-level enums, mapped to their variants in declaration order. A unit
     #: enum renders a plain C ``typedef enum``; an enum with a payload variant
@@ -642,9 +644,10 @@ class CCodeGen:
                     continue
                 try:
                     _emitted = self._emit_fn(fn)
-                except C99UnsupportedError:
+                except C99UnsupportedError as exc:
                     if not fn.from_stdlib:
                         raise
+                    self._skipped_reasons.setdefault(fn.name, exc)
                     self._sigs.pop(fn.name, None)
                     changed = True
                     continue
@@ -660,9 +663,10 @@ class CCodeGen:
                         continue
                     try:
                         _emitted = self._emit_fn(item)
-                    except C99UnsupportedError:
+                    except C99UnsupportedError as exc:
                         if not item.from_stdlib:
                             raise
+                        self._skipped_reasons.setdefault(item.name, exc)
                         self._sigs.pop(item.name, None)
                         changed = True
                         continue
@@ -1324,9 +1328,10 @@ class CCodeGen:
                 ):
                     # `send`/`resume` hand back an `Option` of the element type.
                     self._options.setdefault("long long", "pg_option_i64")
-            except C99UnsupportedError:
+            except C99UnsupportedError as exc:
                 if not item.from_stdlib:
                     raise
+                self._skipped_reasons.setdefault(item.name, exc)
                 continue
         self._collected = True
 
@@ -2973,47 +2978,68 @@ class CCodeGen:
                     return True
         return False
 
+    def _unsupported_type_node(self, fn: A.FnDecl) -> A.Node | None:
+        """First type node in *fn* that the c99 emitter cannot represent."""
+        for node in _walk_ast(fn):
+            if isinstance(node, A.TypeName):
+                if node.name in self._skipped_types:
+                    return node
+                if node.name in {"i128", "u128", "char"}:
+                    return node
+                if node.name == "Vec" and node.args:
+                    arg = node.args[0]
+                    if isinstance(arg, A.TypeName) and (
+                        arg.name not in C_TYPES
+                        or C_TYPES[arg.name] not in VEC_ELEM_SLUGS
+                    ):
+                        return node
+            elif isinstance(node, (A.TypeTuple, A.TypeUnit)):
+                return node
+        # A reference to a user aggregate is also outside the lane.
+        for node in _walk_ast(fn):
+            if isinstance(node, A.TypeRef) and isinstance(node.inner, A.TypeName):
+                if (
+                    node.inner.name in self._structs
+                    or node.inner.name in self._unions
+                    or node.inner.name in self._enums
+                ):
+                    return node.inner
+        return None
+
+    @staticmethod
+    def _unsupported_type_reason(node: A.Node) -> str:
+        if isinstance(node, A.TypeName):
+            label = _type_label(node)
+            if node.name == "Vec" or node.name in {"i128", "u128", "char"}:
+                return f"type `{label}`"
+            return f"skipped type `{label}`"
+        if isinstance(node, A.TypeTuple):
+            return "tuple type"
+        if isinstance(node, A.TypeUnit):
+            return "unit type"
+        return f"type {type(node).__name__}"
+
     def _fn_uses_skipped_type(self, fn: A.FnDecl) -> bool:
         """Whether *fn* mentions a struct/union type that was skipped."""
-        for node in _walk_ast(fn):
-            if isinstance(node, A.TypeName) and node.name in self._skipped_types:
-                return True
-            if isinstance(node, A.TypeName) and node.name == "Vec" and node.args:
-                arg = node.args[0]
-                if isinstance(arg, A.TypeName):
-                    if arg.name not in C_TYPES:
-                        return True
-                    if C_TYPES[arg.name] not in VEC_ELEM_SLUGS:
-                        return True
-            if isinstance(node, A.TypeTuple):
-                return True
-            if isinstance(node, A.TypeUnit):
-                return True
-            if isinstance(node, A.TypeName) and node.name in {"i128", "u128", "char"}:
-                return True
-            if isinstance(node, A.TypeRef):
-                inner = node.inner
-                if isinstance(inner, A.TypeName):
-                    if inner.name in self._skipped_types:
-                        return True
-                    if inner.name in self._structs or inner.name in self._unions or inner.name in self._enums:
-                        return True
-                    if inner.name in {"i128", "u128", "char"}:
-                        return True
-                    if inner.name == "Vec" and inner.args:
-                        arg = inner.args[0]
-                        if isinstance(arg, A.TypeName):
-                            if arg.name not in C_TYPES or C_TYPES[arg.name] not in VEC_ELEM_SLUGS:
-                                return True
-                if isinstance(inner, (A.TypeTuple, A.TypeUnit)):
-                    return True
-        return False
+        return self._unsupported_type_node(fn) is not None
 
     def _skip_unsupported_fn(self, fn: A.FnDecl) -> bool:
-        """Whether *fn* is an unsupported stdlib helper that can be left out."""
-        return fn.from_stdlib and (
-            self._fn_uses_i128(fn) or self._fn_uses_skipped_type(fn)
-        )
+        """Skip an unsupported stdlib helper and remember why."""
+        if not fn.from_stdlib:
+            return False
+        reason: C99UnsupportedError | None = None
+        if self._fn_uses_i128(fn):
+            reason = C99UnsupportedError("128-bit integer type", fn.line)
+        else:
+            node = self._unsupported_type_node(fn)
+            if node is not None:
+                reason = C99UnsupportedError(
+                    self._unsupported_type_reason(node), node.line or fn.line
+                )
+        if reason is None:
+            return False
+        self._skipped_reasons.setdefault(fn.name, reason)
+        return True
 
     def _emit_fn(self, fn: A.FnDecl) -> list[str]:
         if any(isinstance(node, (A.Yield, A.YieldFrom)) for node in _walk_ast(fn.body)):
@@ -5554,6 +5580,12 @@ class CCodeGen:
             return f"{local.c_name}.fn({', '.join(cap_fields + args)})"
         sig = self._sigs.get(name)
         if sig is None:
+            skipped = self._skipped_reasons.get(name)
+            if skipped is not None:
+                raise C99UnsupportedError(
+                    f"call to skipped stdlib function `{name}`: {skipped.feature}",
+                    node.line,
+                )
             raise C99UnsupportedError(
                 f"call to `{name}` (only functions declared in this program)", node.line
             )
