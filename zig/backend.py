@@ -4545,9 +4545,7 @@ fn PolyVec(comptime T: type) type {
         ):
             return self._emit_slice_match(subject, expr)
         if any(arm.guard is not None for arm in expr.arms):
-            raise ZigUnsupportedError(
-                "match guards are not supported on the zig backend", expr
-            )
+            return self._emit_guarded_match(subject, subject_type, expr)
         lines = [f"switch ({subject}) {{"]
         has_else = False
         for arm in expr.arms:
@@ -4589,6 +4587,119 @@ fn PolyVec(comptime T: type) type {
             lines.append("    else => unreachable,")
         lines.append("}")
         return "\n".join(lines)
+
+    def _emit_guarded_option_match(self, subject: str, subject_type: str, expr: MatchExpr) -> str:
+        """Option match with guards: an if/else chain over the optional."""
+        label = self._next_label("blk")
+        payload_type = subject_type[1:] if subject_type.startswith("?") else "i64"
+        ok_arms = [
+            arm for arm in expr.arms
+            if isinstance(arm.pattern, PatEnum)
+            and str(getattr(arm.pattern, "path", "")).split("::")[-1] == "Some"
+        ]
+        none_arms = [
+            arm for arm in expr.arms
+            if not (
+                isinstance(arm.pattern, PatEnum)
+                and str(getattr(arm.pattern, "path", "")).split("::")[-1] == "Some"
+            )
+        ]
+        ok_names = set()
+        for arm in ok_arms:
+            if arm.pattern.args and isinstance(arm.pattern.args[0], (PatIdent, PatBinding)):
+                name = arm.pattern.args[0].name
+                if name not in {"_", ""}:
+                    ok_names.add(name)
+
+        ok_rendered = []
+        for arm in ok_arms:
+            saved = dict(self._locals)
+            if arm.pattern.args and isinstance(arm.pattern.args[0], (PatIdent, PatBinding)):
+                name = arm.pattern.args[0].name
+                if name not in {"_", ""}:
+                    self._locals[name] = payload_type
+            guard = self._emit_expr(arm.guard) if arm.guard is not None else None
+            body = (
+                self._render_block_expr(arm.body)
+                if isinstance(arm.body, Block)
+                else self._emit_expr(arm.body)
+            )
+            self._locals = saved
+            ok_rendered.append((guard, body))
+
+        none_rendered = []
+        for arm in none_arms:
+            saved = dict(self._locals)
+            guard = self._emit_expr(arm.guard) if arm.guard is not None else None
+            body = (
+                self._render_block_expr(arm.body)
+                if isinstance(arm.body, Block)
+                else self._emit_expr(arm.body)
+            )
+            self._locals = saved
+            none_rendered.append((guard, body))
+
+        lines = [f"{label}: {{"]
+        lines.append(f"    if ({subject}) |__pg_opt| {{")
+        for name in ok_names:
+            lines.append(f"        const {name} = __pg_opt;")
+        _ok_has_unguarded = any(g is None for g, _ in ok_rendered)
+        for guard, body in ok_rendered:
+            if guard is not None:
+                lines.append(f"        if ({guard}) break :{label} ({body});")
+            else:
+                lines.append(f"        break :{label} ({body});")
+        if not _ok_has_unguarded:
+            lines.append('        @panic("no match");')
+        lines.append("    } else {")
+        _none_has_unguarded = any(g is None for g, _ in none_rendered)
+        for guard, body in none_rendered:
+            if guard is not None:
+                lines.append(f"        if ({guard}) break :{label} ({body});")
+            else:
+                lines.append(f"        break :{label} ({body});")
+        if not _none_has_unguarded:
+            lines.append('        @panic("no match");')
+        lines.append("    }")
+        lines.append("}")
+        return " ".join(lines)
+
+    def _emit_guarded_match(self, subject: str, subject_type: str, expr: MatchExpr) -> str:
+        label = self._next_label("blk")
+        lines = [f"{label}: {{"]
+        for arm in expr.arms:
+            pattern = self._emit_pattern(arm.pattern)
+            capture = self._emit_capture(arm.pattern)
+            saved = dict(self._locals)
+            self._register_pattern_bindings(arm.pattern, subject_type, self._locals)
+            guard = self._emit_expr(arm.guard) if arm.guard is not None else None
+            body = (
+                self._render_block_expr(arm.body)
+                if isinstance(arm.body, Block)
+                else self._emit_expr(arm.body)
+            )
+            self._locals = saved
+            if pattern in {"_", "else"} or (isinstance(pattern, str) and pattern.isidentifier()):
+                cond = "true"
+            else:
+                cond = f"({subject} == {pattern})"
+            bind_code = ""
+            if capture:
+                name = capture.strip().strip("|").strip()
+                if name and name not in {"_", ""}:
+                    bind_code = f"const {name} = {subject};"
+            lines.append(f"    if ({cond}) {{")
+            if bind_code:
+                lines.append(f"        {bind_code}")
+            if guard is not None:
+                lines.append(f"        if ({guard}) break :{label} ({body});")
+            else:
+                lines.append(f"        break :{label} ({body});")
+            lines.append("    }")
+        if not any(arm.guard is None for arm in expr.arms):
+            lines.append('    @panic("no match");')
+        lines.append("}")
+        return " ".join(lines)
 
     def _emit_slice_match(self, subject: str, expr: MatchExpr) -> str:
         """Slice patterns on a PolyVec become a chain of length checks.
@@ -4637,9 +4748,7 @@ fn PolyVec(comptime T: type) type {
         self, subject: str, subject_type: str, expr: MatchExpr
     ) -> str:
         if any(arm.guard is not None for arm in expr.arms):
-            raise ZigUnsupportedError(
-                "match guards are not supported on the zig backend", expr
-            )
+            return self._emit_guarded_option_match(subject, subject_type, expr)
         some_arm = None
         none_arm = None
         err_arm = None
