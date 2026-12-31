@@ -36,6 +36,8 @@ EXPECTED = {
 
 C99_SUPPORTED = {"async_fn_value", "nested_await"}
 REFUSED_C99 = {"timeout_ok", "async_result", "spawn_await", "select_first"}
+ZIG_SUPPORTED = {"async_fn_value", "nested_await"}
+REFUSED_ZIG = {"timeout_ok", "async_result", "spawn_await", "select_first"}
 
 def _zig() -> str | None:
     import shutil
@@ -110,10 +112,61 @@ def test_c99_lane_refuses_async(name: str) -> None:
     assert refusal.value.lane == "c99"
 
 
-@pytest.mark.parametrize("name", sorted(EXPECTED))
+@pytest.mark.parametrize("name", sorted(ZIG_SUPPORTED))
+def test_zig_lane_matches_reference(name: str) -> None:
+    zig = _zig()
+    if zig is None:
+        pytest.skip("zig is not installed")
+    path = CASES / f"{name}.poly"
+    module = driver.lower_text(path.read_text(encoding="utf-8"))
+    text = ZigLane().emit(module)
+    import tempfile
+    work = Path(tempfile.mkdtemp(prefix="pl-zig-"))
+    src = work / "probe.zig"
+    binary = work / "probe"
+    src.write_text(text, encoding="utf-8")
+    build = subprocess.run(
+        [zig, "build-exe", "-lc", f"-femit-bin={binary}", str(src)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run(
+        [str(binary)], check=False, capture_output=True, text=True, timeout=120
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == EXPECTED[name]
+
+
+@pytest.mark.parametrize("name", sorted(REFUSED_ZIG))
 def test_zig_lane_refuses_async(name: str) -> None:
     path = CASES / f"{name}.poly"
     module = driver.lower_text(path.read_text(encoding="utf-8"))
     with pytest.raises(NotLowered) as refusal:
         ZigLane().emit(module)
     assert refusal.value.lane == "zig"
+
+
+def test_zig_lane_refuses_join_and_async_generator() -> None:
+    join_source = """async fn one() -> i64 { 1 }
+async fn pair() -> i64 {
+    let r = join!(one(), one());
+    r.0
+}
+fn main() { print(block_on(pair())); }
+"""
+    with pytest.raises(NotLowered) as refusal:
+        ZigLane().emit(driver.lower_text(join_source))
+    assert refusal.value.lane == "zig"
+    assert "coroutine runtime" in str(refusal.value)
+    gen_source = """async fn gen() -> i64 {
+    yield 1;
+    0
+}
+"""
+    with pytest.raises(NotLowered) as refusal:
+        ZigLane().emit(driver.lower_text(gen_source))
+    assert refusal.value.lane == "zig"
+    assert "suspended frame" in str(refusal.value)

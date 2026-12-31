@@ -44,6 +44,15 @@ CAPABILITIES = {
     "closures": "no lowering (explicit hole)",
 }
 
+_SLEEP_HELPER = """extern fn usleep(usec: u32) c_int;
+
+fn _pl_sleep_ms(ms: i64) void {
+    if (ms < 0) return;
+    _ = usleep(@intCast(ms * 1000));
+}
+
+"""
+
 _PRELUDE = """const std = @import("std");
 
 // `write(2)` by hand, not `std.c.write`: the libc declaration is the same
@@ -336,6 +345,7 @@ class ZigLane(Lane):
         self.impls: dict[str, list[irl.IFn]] = {}
         self.ret_ty: Ty | None = None
         self.temps = 0
+        self.uses_sleep_ms = False
 
     # -- small utilities -------------------------------------------------
 
@@ -419,6 +429,7 @@ class ZigLane(Lane):
         self.impls = {}
         self.ret_ty = None
         self.temps = 0
+        self.uses_sleep_ms = False
 
         for item in items:
             if isinstance(item, irl.IStruct):
@@ -479,6 +490,8 @@ class ZigLane(Lane):
             _PRELUDE,
             "",
         ]
+        if self.uses_sleep_ms:
+            parts.append(_SLEEP_HELPER)
         declarations = self.declarations()
         if declarations:
             parts.append(declarations)
@@ -539,10 +552,23 @@ class ZigLane(Lane):
 
     # -- functions -------------------------------------------------------
 
+    def _contains_yield(self, node: object) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, irl.EYield) or isinstance(node, irl.EYieldFrom):
+            return True
+        if isinstance(node, (list, tuple)):
+            return any(self._contains_yield(x) for x in node)
+        if hasattr(node, "__dataclass_fields__"):
+            for field_name in node.__dataclass_fields__:
+                if self._contains_yield(getattr(node, field_name)):
+                    return True
+        return False
+
     def function(self, fn: irl.IFn) -> None:
-        if getattr(fn, "is_async", False):
+        if getattr(fn, "is_async", False) and self._contains_yield(fn.body):
             raise self.fail(
-                "async functions need a coroutine runtime, which this lane does not model",
+                "async generators need a suspended frame, which this lane does not model",
                 fn,
             )
         if fn.body is None:
@@ -939,10 +965,9 @@ class ZigLane(Lane):
                 expr,
             )
         if kind is irl.EAwait:
-            raise self.fail(
-                "async await needs a coroutine runtime, which this lane does not model",
-                expr,
-            )
+            # In this lane's synchronous subset an await just evaluates the
+            # inner future, which has already run to completion.
+            return self.expr(expr.expr)
         raise self.fail("this expression has no Zig form in this lane", expr)
 
     def string_literal(self, text: str) -> str:
@@ -1061,6 +1086,30 @@ class ZigLane(Lane):
             if kind == "f64":
                 return f"@as(f64, {value})"
             return f"@as(f64, @floatFromInt({value}))"
+        if name == "block_on":
+            if len(expr.args) != 1:
+                raise self.fail("`block_on` takes one future", expr)
+            return self.expr(expr.args[0])
+        if name == "sleep_ms":
+            if len(expr.args) != 1:
+                raise self.fail("`sleep_ms` takes one duration", expr)
+            self.uses_sleep_ms = True
+            return f"_pl_sleep_ms({self.expr(expr.args[0])})"
+        if name == "timeout":
+            if len(expr.args) != 2:
+                raise self.fail("`timeout` takes a duration and a future", expr)
+            ty = expr.ty
+            if ty is None or ty.kind != "result" or not ty.args:
+                raise self.fail("`timeout` result type was not settled", expr)
+            return (
+                f"_pl_ok({self.c_type(ty.args[0], 'timeout value')}, "
+                f"{self.expr(expr.args[1])})"
+            )
+        if name == "spawn":
+            raise self.fail(
+                "`spawn` needs a coroutine runtime, which this lane does not model",
+                expr,
+            )
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         args = ", ".join(self.expr(arg) for arg in expr.args)
         return f"{callee}({args})"
@@ -1577,7 +1626,7 @@ class ZigLane(Lane):
             return "{c}"
         if ty.kind == "str":
             return "{s}"
-        if ty.kind == "struct":
+        if ty.kind in {"struct", "result"}:
             raise self.fail(f"printing a {ty.text} has no Zig form")
         # A method call carries no settled type through the shared IR, and the
         # C lane prints such a value as an integer; agreeing on `{d}` keeps the
@@ -1645,6 +1694,11 @@ class ZigLane(Lane):
         name = expr.path.rstrip("!")
         if name in {"println", "print"}:
             return self.printf(expr.args)
+        if name in {"select", "join"}:
+            raise self.fail(
+                f"`{name}!` needs a coroutine runtime, which this lane does not model",
+                expr,
+            )
         raise self.fail(f"the `{expr.path}` macro has no Zig form", expr)
 
     def expr_cast(self, expr: irl.ECast) -> str:
