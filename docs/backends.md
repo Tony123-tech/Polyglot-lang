@@ -235,6 +235,12 @@ concatenates, `==`/`!=` compare bytes), `print`/`println` for every supported
 type, `if`/`while`/`match` on scalars, compile-time struct/vector/enum
 specialization through the aggregate lowerer, and a zero-argument `main`.
 
+Lane status: the WASM backend is experimental and outside the Python/native
+parity contract. Match arm guards (`pattern if cond`) are not supported and are
+reported as `WasmUnsupportedError` (E013-class), consistent with the other
+unsupported aggregate constructs. Guarded matches must be rewritten as nested
+`if` expressions or handled in a supported lane.
+
 The module owns one linear memory and exports it as `memory`. The ABI is fixed:
 
 | Region | Layout |
