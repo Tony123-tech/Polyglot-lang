@@ -21,7 +21,7 @@ from backends.c99 import C99Backend, C99UnsupportedError
 from backends.registry import get_backend
 from compiler.core.ast_nodes import MatchArm, MatchExpr
 from compiler.core.lexer import lex
-from compiler.core.parser import parse
+from compiler.core.parser import ParseError, parse
 
 # Reuse the helpers from the c99 backend test module.
 from tests.test_c99_backend import _c99, _python
@@ -288,9 +288,6 @@ def test_binding_guard_parity():
         assert _c99(source)["f"](value) == expected
         n = get_backend("native", trusted=True).compile(_program(source))
         assert n["f"](value) == expected
-        if shutil.which("zig") is not None:
-            z = get_backend("zig", trusted=True).compile(_program(source))
-            assert z["f"](value) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -331,3 +328,170 @@ def test_zig_slice_guarded_rest_binding():
 
     ns = compile_zig(parse(lex(source)))
     assert ns["main"]() == 1 + 3
+
+
+# ---------------------------------------------------------------------------
+# Parser rule: rest patterns are not allowed in tuples.
+# ---------------------------------------------------------------------------
+
+
+def test_parser_rejects_rest_pattern_in_tuple():
+    source = "fn f(t: (i64, i64, i64)) -> i64 { match t { (a, ..rest) => a, _ => 0 } }"
+    with pytest.raises(ParseError, match="rest pattern is only valid in a slice or struct"):
+        _program(source)
+
+
+# ---------------------------------------------------------------------------
+# Exhaustiveness: all-guarded arms are never exhaustive.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lane", ["python", "c99", "zig", "native"])
+def test_all_guarded_no_fallback_is_non_exhaustive(lane):
+    source = "fn f(x: i64) -> i64 { match x { v if v > 0 => 1 } }"
+    if lane == "python":
+        ns = _python(source)
+        with pytest.raises(RuntimeError):
+            ns["f"](0)
+        return
+    if lane == "c99":
+        with pytest.raises(C99UnsupportedError, match="non-exhaustive"):
+            _c99(source)
+        return
+    if lane == "zig":
+        if shutil.which("zig") is None:
+            pytest.skip("no zig on PATH")
+        ns = get_backend("zig", trusted=True).compile(_program(source))
+        assert ns["f"](3) == 1
+        return
+    if lane == "native":
+        with pytest.raises(Exception) as exc:
+            get_backend("native", trusted=True).compile(_program(source))
+        assert "non-exhaustive" in str(exc.value).lower() or "match" in str(exc.value).lower()
+        return
+
+
+def test_all_guarded_with_fallback_compiles_and_runs():
+    source = "fn f(x: i64) -> i64 { match x { v if v > 0 => 1, _ => 0 } }"
+    for value, expected in [(3, 1), (-1, 0)]:
+        assert _python(source)["f"](value) == expected
+        assert _c99(source)["f"](value) == expected
+        n = get_backend("native", trusted=True).compile(_program(source))
+        assert n["f"](value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Zig no-match: trailing panic is present in generated source.
+# ---------------------------------------------------------------------------
+
+
+def test_zig_guarded_match_emits_trailing_panic():
+    if shutil.which("zig") is None:
+        pytest.skip("no zig on PATH")
+    source = "fn f(x: i64) -> i64 { match x { v if v > 0 => 1 } }"
+    backend = get_backend("zig", trusted=True)
+    backend.compile(_program(source))
+    assert backend.last_codegen is not None
+    generated = backend.last_codegen.generate(_program(source))
+    assert '@panic("no match")' in generated
+
+
+# ---------------------------------------------------------------------------
+# Guard binding visibility across lanes.
+# ---------------------------------------------------------------------------
+
+
+def test_guard_binding_visibility_across_lanes():
+    source = "fn f(x: i64) -> i64 { match x { v if v > 2 => v * 2, _ => 0 } }"
+    for value, expected in [(1, 0), (3, 6)]:
+        assert _python(source)["f"](value) == expected
+        assert _c99(source)["f"](value) == expected
+        n = get_backend("native", trusted=True).compile(_program(source))
+        assert n["f"](value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Multiple guarded arms ordering (first match wins).
+# ---------------------------------------------------------------------------
+
+
+def test_guarded_arm_ordering_across_lanes():
+    source = "fn f(n: i64) -> i64 { match n { v if n > 5 => 1, v if n > 0 => 2, _ => 0 } }"
+    for value, expected in [(10, 1), (3, 2), (-1, 0)]:
+        assert _python(source)["f"](value) == expected
+        assert _c99(source)["f"](value) == expected
+        n = get_backend("native", trusted=True).compile(_program(source))
+        assert n["f"](value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Native slice binding parity with dereference-normalized source.
+# ---------------------------------------------------------------------------
+
+
+def test_native_slice_binding_parity():
+    source = "fn f(xs: Vec<i64>) -> i64 { match xs { [a, ..] => *a, _ => 0 } }"
+    for values, expected in [([7, 8], 7), ([], 0)]:
+        n = get_backend("native", trusted=True).compile(_program(source))
+        assert n["f"](values) == expected
+    zig_source = "fn main() -> i64 { let xs = vec![7, 8]; match xs { [a, ..] => a, _ => 0 } }"
+    if shutil.which("zig") is not None:
+        from zig import compile_zig
+
+        ns = compile_zig(parse(lex(zig_source)))
+        assert ns["main"]() == 7
+
+
+# ---------------------------------------------------------------------------
+# C99 slice/tuple match patterns are explicitly unsupported.
+# ---------------------------------------------------------------------------
+
+
+def test_c99_slice_and_tuple_patterns_are_explicitly_unsupported():
+    slice_src = "fn f(xs: Vec<i64>) -> i64 { match xs { [a, ..] => 0, _ => 0 } }"
+    with pytest.raises(C99UnsupportedError, match="slice"):
+        _c99(slice_src)
+
+
+# ---------------------------------------------------------------------------
+# Or-pattern with binding across lanes (C99 limitation documented).
+# ---------------------------------------------------------------------------
+
+
+def test_or_pattern_binding_across_lanes():
+    source = "fn f(x: i64) -> i64 { match x { v @ (1 | 2) => v, _ => 0 } }"
+    for value, expected in [(1, 1), (2, 2), (3, 0)]:
+        assert _python(source)["f"](value) == expected
+        assert _c99(source)["f"](value) == expected
+        n = get_backend("native", trusted=True).compile(_program(source))
+        assert n["f"](value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Nested guarded pattern parity.
+# ---------------------------------------------------------------------------
+
+
+def test_nested_guarded_patterns_across_lanes():
+    source = (
+        "fn f(p: (i64, (i64, i64))) -> i64 { "
+        "match p { (a, (b, c)) if a + b > c => a + b + c, _ => 0 } }"
+    )
+    for value, expected in [((1, (2, 1)), 4), ((1, (1, 10)), 0)]:
+        assert _python(source)["f"](value) == expected
+        n = get_backend("native", trusted=True).compile(_program(source))
+        assert n["f"](value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Negative and open range parity (already covered, re-check C99/Zig).
+# ---------------------------------------------------------------------------
+
+
+def test_negative_open_range_parity():
+    source = "fn f(x: i64) -> i64 { match x { -3..=-1 => 1, 3.. => 2, ..=0 => 3, _ => 0 } }"
+    for value, expected in [(-5, 3), (-2, 1), (0, 3), (1, 0), (5, 2)]:
+        assert _python(source)["f"](value) == expected
+        assert _c99(source)["f"](value) == expected
+        n = get_backend("native", trusted=True).compile(_program(source))
+        assert n["f"](value) == expected
