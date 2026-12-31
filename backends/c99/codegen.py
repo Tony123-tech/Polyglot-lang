@@ -508,7 +508,7 @@ def _walk_ast(node: Any) -> Iterable[Any]:
     if not fields_:
         return
     for name in fields_:
-        if name in {"line", "col", "span"}:
+        if name in {"line", "col", "span", "from_stdlib"}:
             continue
         yield from _walk_ast(getattr(node, name, None))
 
@@ -628,55 +628,46 @@ class CCodeGen:
         self._vecs = {VEC_ELEM_C_TYPE: VEC_C_TYPE}
         self._collect_signatures()
         body_lines: list[str] = []
-        _first_emit_error: list[Exception] = []
-        _emitted_any = [False]
-        _skipped_count = [0]
+        # An unsupported stdlib function is left out, which can strand its
+        # stdlib callers. Re-emit until a pass drops nothing so those callers
+        # are left out too. A user function that fails is raised immediately.
         changed = True
         while changed:
             changed = False
             body_lines = []
-            _emitted_any_pass = [False]
             for fn in self._method_fns:
-                if self._fn_uses_i128(fn):
+                if self._skip_unsupported_fn(fn):
                     continue
                 if fn.name not in self._sigs:
                     continue
-                if self._fn_uses_skipped_type(fn):
-                    continue
                 try:
                     _emitted = self._emit_fn(fn)
-                except C99UnsupportedError as exc:
-                    if not _first_emit_error:
-                        _first_emit_error.append(exc)
+                except C99UnsupportedError:
+                    if not fn.from_stdlib:
+                        raise
                     self._sigs.pop(fn.name, None)
                     changed = True
-                    _skipped_count[0] += 1
                     continue
                 body_lines.extend(_emitted)
                 body_lines.append("")
-                _emitted_any_pass[0] = True
             for item in self.program.items:
                 if isinstance(item, A.FnDecl):
                     if item.body is None:
                         continue
-                    if self._fn_uses_i128(item):
+                    if self._skip_unsupported_fn(item):
                         continue
                     if item.name not in self._sigs:
                         continue
-                    if self._fn_uses_skipped_type(item):
-                        continue
                     try:
                         _emitted = self._emit_fn(item)
-                    except C99UnsupportedError as exc:
-                        if not _first_emit_error:
-                            _first_emit_error.append(exc)
+                    except C99UnsupportedError:
+                        if not item.from_stdlib:
+                            raise
                         self._sigs.pop(item.name, None)
                         changed = True
-                        _skipped_count[0] += 1
                         continue
                     body_lines.extend(_emitted)
                     body_lines.append("")
-                    _emitted_any_pass[0] = True
                 elif isinstance(
                     item,
                     (
@@ -696,10 +687,6 @@ class CCodeGen:
                         "`enum`, `trait` and trait impls)",
                         item.line,
                     )
-            if _emitted_any_pass[0]:
-                _emitted_any[0] = True
-        if _first_emit_error and (not _emitted_any[0] or _skipped_count[0] <= 1):
-            raise _first_emit_error[0]
         for spec in self._closure_helpers:
             body_lines.extend(self._emit_closure_helper(spec))
             body_lines.append("")
@@ -855,6 +842,10 @@ class CCodeGen:
                 raise C99UnsupportedError("trait impl of an unknown trait", item.line)
             target = item.ty.name
             if target in self._skipped_types:
+                if not item.from_stdlib:
+                    raise C99UnsupportedError(
+                        f"trait impl for skipped type `{target}`", item.line
+                    )
                 continue
             if target not in self._structs:
                 raise C99UnsupportedError(
@@ -903,23 +894,23 @@ class CCodeGen:
                         f"trait impl method `{entry.name}` without a body",
                         entry.line or item.line,
                     )
-                bodies.append(
-                    A.FnDecl(
-                        name=f"{target}__{entry.name}",
-                        params=[
-                            A.FnParam(
-                                pattern=A.PatIdent(name="self", line=entry.line, col=0),
-                                ty=A.TypeName(name=target, line=entry.line, col=0),
-                                line=entry.line,
-                                col=0,
-                            )
-                        ],
-                        ret=entry.ret,
-                        body=entry.body,
-                        line=entry.line,
-                        col=0,
-                    )
+                method_fn = A.FnDecl(
+                    name=f"{target}__{entry.name}",
+                    params=[
+                        A.FnParam(
+                            pattern=A.PatIdent(name="self", line=entry.line, col=0),
+                            ty=A.TypeName(name=target, line=entry.line, col=0),
+                            line=entry.line,
+                            col=0,
+                        )
+                    ],
+                    ret=entry.ret,
+                    body=entry.body,
+                    line=entry.line,
+                    col=0,
                 )
+                method_fn.from_stdlib = entry.from_stdlib
+                bodies.append(method_fn)
             missing = sorted(
                 set(trait_methods) - {fn.name.split("__")[-1] for fn in bodies}
             )
@@ -1140,17 +1131,20 @@ class CCodeGen:
         self._collect_traits()
         for item in self.program.items:
             if isinstance(item, A.StructDecl):
-                if item.generics:
-                    raise C99UnsupportedError("generic struct", item.line)
                 try:
+                    if item.generics:
+                        raise C99UnsupportedError("generic struct", item.line)
                     fields = [
                         (fname, self._type_of(fty, item.line))
                         for fname, fty, _pub in item.fields
                     ]
+                    if any(self._is_array_type(ct) for _f, ct in fields):
+                        raise C99UnsupportedError(
+                            f"struct `{item.name}` with an array field", item.line
+                        )
                 except C99UnsupportedError:
-                    self._skipped_types.add(item.name)
-                    continue
-                if any(self._is_array_type(ct) for _f, ct in fields):
+                    if not item.from_stdlib:
+                        raise
                     self._skipped_types.add(item.name)
                     continue
                 self._structs[item.name] = fields
@@ -1174,6 +1168,8 @@ class CCodeGen:
                             )
                         unions.append((fname, ctype))
                 except C99UnsupportedError:
+                    if not item.from_stdlib:
+                        raise
                     self._skipped_types.add(item.name)
                     continue
                 self._unions[item.name] = unions
@@ -1211,22 +1207,16 @@ class CCodeGen:
                 self._enums[item.name] = variants
         self._collect_impls()
         self._collect_consts()
-        _first_collect_error: list[Exception] = []
-        _collected_any = [False]
-        _collect_skipped = [0]
-        _collected_count = [0]
         for item in [*self.program.items, *self._method_fns]:
             if not isinstance(item, A.FnDecl):
+                continue
+            if self._skip_unsupported_fn(item):
                 continue
             try:
                 if item.generics:
                     raise C99UnsupportedError("generic function", item.line)
                 if item.is_async or item.is_unsafe:
                     raise C99UnsupportedError("async/unsafe function", item.line)
-                if self._fn_uses_i128(item):
-                    continue
-                if self._fn_uses_skipped_type(item):
-                    continue
                 is_foreign = item.body is None
                 if is_foreign:
                     self._foreign_names.add(item.name)
@@ -1334,16 +1324,10 @@ class CCodeGen:
                 ):
                     # `send`/`resume` hand back an `Option` of the element type.
                     self._options.setdefault("long long", "pg_option_i64")
-                _collected_any[0] = True
-                _collected_count[0] += 1
-            except C99UnsupportedError as _exc:
-                if not _first_collect_error:
-                    _first_collect_error.append(_exc)
-                _collect_skipped[0] += 1
+            except C99UnsupportedError:
+                if not item.from_stdlib:
+                    raise
                 continue
-        if _first_collect_error and (not _collected_any[0] or (_collect_skipped[0] <= 1 and _collected_count[0] < 5)):
-            raise _first_collect_error[0]
-            raise _first_collect_error[0]
         self._collected = True
 
     def _collect_consts(self) -> None:
@@ -3024,6 +3008,12 @@ class CCodeGen:
                 if isinstance(inner, (A.TypeTuple, A.TypeUnit)):
                     return True
         return False
+
+    def _skip_unsupported_fn(self, fn: A.FnDecl) -> bool:
+        """Whether *fn* is an unsupported stdlib helper that can be left out."""
+        return fn.from_stdlib and (
+            self._fn_uses_i128(fn) or self._fn_uses_skipped_type(fn)
+        )
 
     def _emit_fn(self, fn: A.FnDecl) -> list[str]:
         if any(isinstance(node, (A.Yield, A.YieldFrom)) for node in _walk_ast(fn.body)):

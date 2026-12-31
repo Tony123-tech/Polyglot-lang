@@ -124,6 +124,10 @@ class Node:
     line: int
     col: int
     span: tuple[int, int] | None = field(default=None, kw_only=True)
+    #: True when this node was read from an included `std:` module. A backend
+    #: that supports only part of the stdlib uses this to skip unsupported
+    #: library items without hiding the same error in the user's own code.
+    from_stdlib: bool = field(default=False, kw_only=True)
 
 
 # ---------------------------------------------------------------------------
