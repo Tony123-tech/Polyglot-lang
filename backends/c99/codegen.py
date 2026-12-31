@@ -5004,6 +5004,17 @@ class CCodeGen:
                     return None
                 tests.append(f"({test})")
             return "(" + " || ".join(tests) + ")"
+        if isinstance(pat, A.PatRange):
+            comparisons: list[str] = []
+            if pat.start is not None:
+                comparisons.append(f"{scrut} >= {self._expr(pat.start)}")
+            if pat.end is not None:
+                operator = "<=" if pat.inclusive else "<"
+                comparisons.append(f"{scrut} {operator} {self._expr(pat.end)}")
+            return " && ".join(comparisons) if comparisons else None
+        if isinstance(pat, A.PatBinding):
+            inner = self._match_pattern(pat.inner, scrut, line)
+            return inner
         if isinstance(pat, A.PatLiteral) and isinstance(pat.value, A.LitInt):
             return f"{scrut} == {self._expr(pat.value)}"
         if isinstance(pat, A.PatPath):
@@ -5076,6 +5087,14 @@ class CCodeGen:
             if not tests:
                 return None, bindings
             return "(" + " && ".join(tests) + ")", bindings
+        if isinstance(pat, A.PatRange):
+            comparisons: list[str] = []
+            if pat.start is not None:
+                comparisons.append(f"{scrut} >= {self._expr(pat.start)}")
+            if pat.end is not None:
+                operator = "<=" if pat.inclusive else "<"
+                comparisons.append(f"{scrut} {operator} {self._expr(pat.end)}")
+            return " && ".join(comparisons) if comparisons else None, []
         raise C99UnsupportedError("struct field pattern", line)
 
     def _match_enum_pattern(
@@ -5196,6 +5215,26 @@ class CCodeGen:
                         _Var(scrut, scrut_type or C_TYPES["i64"]),
                     )
                 ]
+            elif isinstance(arm.pattern, A.PatBinding):
+                inner = arm.pattern.inner
+                if isinstance(inner, A.PatWildcard):
+                    pattern_test = None
+                else:
+                    pattern_test = self._match_pattern(inner, scrut, node.line)
+                bindings = [
+                    (
+                        arm.pattern.name,
+                        _Var(scrut, scrut_type or C_TYPES["i64"]),
+                    )
+                ]
+                # Also collect inner binding if PatIdent inner
+                if isinstance(inner, A.PatIdent) and inner.name not in {"_", ""}:
+                    bindings.append(
+                        (
+                            inner.name,
+                            _Var(scrut, scrut_type or C_TYPES["i64"]),
+                        )
+                    )
             else:
                 pattern_test = self._match_pattern(arm.pattern, scrut, node.line)
                 if isinstance(arm.pattern, A.PatPath):
