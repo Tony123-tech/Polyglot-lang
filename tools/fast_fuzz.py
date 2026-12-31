@@ -2096,6 +2096,10 @@ def evaluate_corpus(
         )
         report.add(outcome)
         report.absorb_hits(outcome.hits)
+        # emit_hits (c99/zig codegen labels) are coverage too: credit them so
+        # the missing-label count reflects what a run actually reached.
+        if verdict.emit_hits:
+            report.absorb_hits("\x1f".join(verdict.emit_hits))
         report.absorb_bytecode(outcome)
     if total == 0:
         print(f"no .poly files under {corpus_dir}")
