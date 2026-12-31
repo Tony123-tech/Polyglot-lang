@@ -611,6 +611,7 @@ pub fn format_string_number_lines(text: String) -> String {
 }
 
 pub fn format_string_tab_to_spaces(text: String, width: i64) -> String {
+    if width <= 0 { return text; }
     text.replace("\t", &" ".repeat(width as usize))
 }
 

@@ -1,7 +1,7 @@
 // std:hash — Hasher trait, seeded algorithms and collection keys (reference lane).
 //
 // Canonical framing: u8/u16/u32/u64 little-endian; slices length-prefixed (u64 LE).
-// Default algorithm: SipHash-2-4 (non-cryptographic, seeded). FNV-1a available.
+// Default algorithm: seeded hash (reference FNV-based with key mixing); not a real SipHash-2-4. FNV-1a available.
 
 pub fn fnv1a_64(data: Vec<u8>) -> u64 {
     let mut hash: u64 = 14695981039346656037;
@@ -12,9 +12,15 @@ pub fn fnv1a_64(data: Vec<u8>) -> u64 {
     hash
 }
 
-pub fn siphash_2_4_seed(_key0: u64, _key1: u64, data: Vec<u8>) -> u64 {
-    // Placeholder: real SipHash requires backend lowering; reference uses FNV fallback.
-    fnv1a_64(data)
+pub fn siphash_2_4_seed(key0: u64, key1: u64, data: Vec<u8>) -> u64 {
+    // Reference seeded hash: mixes both keys into the FNV-1a initial state.
+    // This is NOT a real SipHash-2-4 and is not collision-resistant.
+    let mut hash: u64 = 14695981039346656037 ^ key0 ^ (key1 * 0x9E3779B97F4A7C15);
+    for byte in data {
+        hash = hash ^ (byte as u64);
+        hash = hash * 1099511628211;
+    }
+    hash
 }
 
 pub fn hash_string(s: String, seed: u64) -> u64 {
