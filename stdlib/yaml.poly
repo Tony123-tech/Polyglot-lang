@@ -82,14 +82,21 @@ pub fn parse_map(text: String) -> Result<Vec<Entry>, String> {
                 number
             ));
         }
-        if !checked.contains(":") {
+        let pair_result = split_mapping(checked.clone());
+        if pair_result.is_none() {
             return Err(format!(
                 "line {}: expected `key: value`, found no `:`",
                 number
             ));
         }
-        let pair = split_at(checked.clone(), ":").unwrap();
-        let key = pair.head.trim().to_string();
+        let pair = pair_result.unwrap();
+        let mut key = pair.head.trim().to_string();
+        if key.starts_with("\"".to_string()) || key.starts_with("'".to_string()) {
+            match parse_scalar(key.clone()) {
+                Ok(parsed_key) => { key = parsed_key; }
+                Err(error) => { return Err(format!("line {}: {}", number, error)); }
+            }
+        }
         let raw = pair.tail.trim().to_string();
         if key == "" {
             return Err(format!("line {}: empty key", number));
@@ -338,7 +345,7 @@ fn check_line(line: String, number: usize) -> Result<String, String> {
             number
         ));
     }
-    let body = line.trim().to_string();
+    let body = strip_inline_comment(line.trim().to_string());
     if body == "" {
         return Ok("".to_string());
     }
@@ -348,29 +355,93 @@ fn check_line(line: String, number: usize) -> Result<String, String> {
             number, body
         ));
     }
-    if body.starts_with("#") {
-        return Ok("".to_string());
-    }
     Ok(body)
 }
 
-fn split_at(text: String, needle: String) -> Option<Split> {
+fn strip_inline_comment(text: String) -> String {
     let chars = text.chars();
-    let mut head = "".to_string();
+    let total = chars.len();
+    let mut quote = "".to_string();
     let mut i = 0;
-    while i < chars.len() {
+    let mut end = total;
+    while i < total {
         let c = chars[i].to_string();
-        if c == needle {
-            let mut tail = "".to_string();
-            let mut j = i + 1;
-            while j < chars.len() {
-                tail = format!("{}{}", tail, chars[j].to_string());
+        if quote != "".to_string() {
+            if quote == "\"".to_string() && c == "\\" {
+                i = i + 2;
+                continue;
+            }
+            if c == quote {
+                if quote == "'".to_string() && i + 1 < total && chars[i + 1].to_string() == "'" {
+                    i = i + 2;
+                    continue;
+                }
+                quote = "".to_string();
+            }
+            i = i + 1;
+        } else {
+            if c == "\"" || c == "'" {
+                quote = c.clone();
+            } else if c == "#" && (i == 0 || chars[i - 1].to_string() == " " || chars[i - 1].to_string() == "\t") {
+                end = i;
+                break;
+            }
+            i = i + 1;
+        }
+    }
+    let mut out = "".to_string();
+    let mut j = 0;
+    while j < end {
+        out = format!("{}{}", out, chars[j as usize]);
+        j = j + 1;
+    }
+    out.trim().to_string()
+}
+
+// Split one `key: value` line on the first colon outside quotes.
+fn split_mapping(text: String) -> Option<Split> {
+    let chars = text.chars();
+    let total = chars.len();
+    let mut quote = "".to_string();
+    let mut i = 0;
+    while i < total {
+        let c = chars[i].to_string();
+        if quote != "".to_string() {
+            if quote == "\"".to_string() && c == "\\" {
+                i = i + 2;
+                continue;
+            }
+            if c == quote {
+                if quote == "'".to_string() && i + 1 < total && chars[i + 1].to_string() == "'" {
+                    i = i + 2;
+                    continue;
+                }
+                quote = "".to_string();
+            }
+            i = i + 1;
+        } else if c == "\"" || c == "'" {
+            quote = c.clone();
+            i = i + 1;
+        } else if c == ":" {
+            let mut head_parts: Vec<String> = Vec::new();
+            let mut j = 0;
+            while j < i {
+                head_parts.push(chars[j as usize].to_string());
                 j = j + 1;
             }
-            return Some(Split { head: head.clone(), tail: tail });
+            let mut tail_parts: Vec<String> = Vec::new();
+            let mut k = i + 1;
+            while k < total {
+                tail_parts.push(chars[k as usize].to_string());
+                k = k + 1;
+            }
+            return Some(Split {
+                head: head_parts.join("".to_string()),
+                tail: tail_parts.join("".to_string()),
+            });
+        } else {
+            i = i + 1;
         }
-        head = format!("{}{}", head, c);
-        i = i + 1;
     }
     None
 }
@@ -553,26 +624,36 @@ fn unquote_single(raw: String) -> Result<String, String> {
 // Strip one matching pair of quotes and refuse anything after the closing one.
 fn inner_text(raw: String) -> Result<String, String> {
     let chars = raw.chars();
-    if chars.len() < 2 {
+    let total = chars.len();
+    if total < 2 {
         return Err("unterminated quoted scalar".to_string());
     }
     let quote = chars[0].to_string();
-    if chars[chars.len() - 1].to_string() != quote {
+    if chars[total - 1].to_string() != quote {
         return Err("unterminated quoted scalar".to_string());
     }
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let mut i = 1;
-    while i < chars.len() - 1 {
+    while i < total - 1 {
         let c = chars[i].to_string();
-        if c == quote && quote == "\"" {
+        if quote == "\"".to_string() && c == "\\" {
+            if i + 1 >= total - 1 {
+                return Err("unterminated escape sequence".to_string());
+            }
+            parts.push(c.clone());
+            parts.push(chars[i + 1].to_string());
+            i = i + 2;
+            continue;
+        }
+        if c == quote && quote == "\"".to_string() {
             // An unescaped double quote before the end means the literal
             // stopped early and something followed it.
             return Err("trailing characters after a quoted scalar".to_string());
         }
-        out = format!("{}{}", out, c);
+        parts.push(c.clone());
         i = i + 1;
     }
-    Ok(out)
+    Ok(parts.join("".to_string()))
 }
 
 fn needs_quotes(value: String) -> bool {

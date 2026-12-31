@@ -18,10 +18,7 @@ pub fn siphash_2_4_seed(_key0: u64, _key1: u64, data: Vec<u8>) -> u64 {
 }
 
 pub fn hash_string(s: String, seed: u64) -> u64 {
-    let mut bytes: Vec<u8> = Vec::new();
-    for c in s.chars() {
-        bytes.push(c as u8);
-    }
+    let bytes = s.as_bytes();
     let len = bytes.len() as u64;
     let mut framed: Vec<u8> = Vec::new();
     // length-prefix (little-endian u64)

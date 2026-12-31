@@ -19,47 +19,44 @@ pub fn hex_encode_upper(data: Vec<u8>) -> String {
     hex_encode(data).to_uppercase()
 }
 
-fn hex_nibble(text: String, index: usize) -> i64 {
+fn hex_nibble(c: char) -> i64 {
+    let code = c.to_string().as_bytes()[0] as i64;
+    if code >= 48 && code <= 57 { return code - 48; }
+    if code >= 97 && code <= 102 { return code - 87; }
+    if code >= 65 && code <= 70 { return code - 55; }
+    return -1;
+}
+
+pub fn hex_decode_strict(text: String) -> Result<Vec<u8>, String> {
     let chars = text.chars();
-    let mut result = -1;
-    if index < chars.len() {
-        let c = chars[index].to_string().to_lowercase();
-        let code = c.as_bytes()[0] as i64;
-        if c >= "0".to_string() && c <= "9".to_string() {
-            result = code - 48;
-        } else if c >= "a".to_string() && c <= "f".to_string() {
-            result = code - 87;
-        }
+    let total = chars.len();
+    if total % 2 != 0 {
+        return Err("hex text has an odd number of digits".to_string());
     }
-    result
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < total {
+        let high = hex_nibble(chars[i]);
+        let low = hex_nibble(chars[i + 1]);
+        if high < 0 || low < 0 {
+            return Err(format!("invalid hex digit at index {}", i));
+        }
+        out.push((high * 16 + low) as u8);
+        i = i + 2;
+    }
+    Ok(out)
 }
 
 pub fn hex_decode(text: String) -> Vec<u8> {
-    let chars = text.chars();
-    let mut out: Vec<u8> = Vec::new();
-    let mut i = 0;
-    let mut valid = true;
-    while i + 1 < chars.len() && valid {
-        let high = hex_nibble(text.clone(), i);
-        let low = hex_nibble(text.clone(), i + 1);
-        if high < 0 || low < 0 {
-            valid = false;
-        } else {
-            out.push((high * 16 + low) as u8);
-            i = i + 2;
-        }
+    match hex_decode_strict(text) {
+        Ok(value) => value,
+        Err(_) => Vec::new(),
     }
-    out
 }
 
 pub fn hex_is_valid(text: String) -> bool {
-    let chars = text.chars();
-    let mut valid = true;
-    if chars.len() % 2 != 0 { valid = false; }
-    let mut i = 0;
-    while i < chars.len() && valid {
-        if hex_nibble(text.clone(), i) < 0 { valid = false; }
-        i = i + 1;
+    match hex_decode_strict(text) {
+        Ok(_) => true,
+        Err(_) => false,
     }
-    valid
 }

@@ -89,13 +89,13 @@ pub fn pad_right(text: String, width: usize, fill: String) -> String {
 // Reverse by Unicode scalar. Byte slicing would corrupt multi-byte characters.
 pub fn reverse_text(text: String) -> String {
     let chars = text.chars();
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let mut i = chars.len();
     while i > 0 {
         i = i - 1;
-        out = format!("{}{}", out, chars[i]);
+        parts.push(chars[i].to_string());
     }
-    out
+    parts.join("".to_string())
 }
 
 pub fn is_palindrome(text: String) -> bool {
@@ -111,15 +111,17 @@ pub fn is_palindrome(text: String) -> bool {
 
 // Trim every leading/trailing character found in `chars`.
 pub fn trim_matches(text: String, chars: String) -> String {
+    let view = text.chars();
+    let count: i64 = view.len() as i64;
     let mut start: i64 = 0;
-    let mut end: i64 = text.len() as i64;
+    let mut end: i64 = count;
     while start < end {
-        let c = text.chars()[start as usize].to_string();
+        let c = view[start as usize].to_string();
         if !chars.contains(c) { break; }
         start = start + 1;
     }
     while end > start {
-        let c = text.chars()[(end - 1) as usize].to_string();
+        let c = view[(end - 1) as usize].to_string();
         if !chars.contains(c) { break; }
         end = end - 1;
     }
@@ -137,14 +139,10 @@ pub fn split_once(text: String, separator: String) -> Option<String> {
     if idx < 0 {
         return None;
     }
-    let start = idx as i64 + separator.len() as i64;
-    let mut out = "".to_string();
-    let mut i = start;
-    while i < (text.len() as i64) {
-        out = format!("{}{}", out, text.chars()[i as usize].to_string());
-        i = i + 1;
-    }
-    Some(out)
+    let view = text.chars();
+    let count: i64 = view.len() as i64;
+    let start = idx as i64 + separator.chars().len() as i64;
+    Some(char_slice(text, start, count))
 }
 
 pub fn is_empty_text(text: String) -> bool {
@@ -155,13 +153,14 @@ pub fn is_empty_text(text: String) -> bool {
 pub fn capitalize(text: String) -> String {
     let chars = text.chars();
     if chars.is_empty() { return text; }
-    let mut out = chars[0].to_uppercase().to_string();
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(chars[0].to_uppercase().to_string());
     let mut i = 1;
     while i < chars.len() {
-        out = format!("{}{}", out, chars[i].to_string());
+        parts.push(chars[i].to_string());
         i = i + 1;
     }
-    out
+    parts.join("".to_string())
 }
 
 pub fn contains_any(text: String, needles: Vec<String>) -> bool {
@@ -244,13 +243,13 @@ pub fn rfind_char_index(text: String, needle: String) -> Option<i64> {
 pub fn truncate_chars(text: String, width: usize) -> String {
     let chars = text.chars();
     if chars.len() <= width { return text; }
-    let mut out = "".to_string();
+    let mut parts: Vec<String> = Vec::new();
     let mut i = 0;
     while i < width {
-        out = format!("{}{}", out, chars[i]);
+        parts.push(chars[i].to_string());
         i = i + 1;
     }
-    out
+    parts.join("".to_string())
 }
 
 pub fn words(text: String) -> Vec<String> {
@@ -387,12 +386,16 @@ pub fn char_slice(text: String, start: i64, stop: i64) -> String {
     let length = chars.len() as i64;
     let mut lo = start;
     if lo < 0 { lo = 0; }
+    if lo > length { lo = length; }
     let mut to = stop;
+    if to < 0 { to = 0; }
     if to > length { to = length; }
-    let mut out = String::new();
-    while lo < to {
-        out = out + chars[lo as usize].to_string();
-        lo = lo + 1;
+    if to <= lo { return "".to_string(); }
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = lo;
+    while i < to {
+        parts.push(chars[i as usize].to_string());
+        i = i + 1;
     }
-    out
+    parts.join("".to_string())
 }

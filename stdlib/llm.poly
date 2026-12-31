@@ -1370,117 +1370,52 @@ pub fn build_completion_request(config: LlmConfig, prompt: String) -> String {
 
 // -- response -------------------------------------------------------------
 
-struct Scan {
-    value: String,
-    next: i64,
-    found: bool,
+fn llm_json_i64(value: Json) -> i64 {
+    match value {
+        Json::Number(raw) => match parse_count(raw) {
+            Some(count) => count,
+            None => 0,
+        },
+        _ => 0,
+    }
 }
 
-fn skip_ws(text: String, start: i64) -> i64 {
-    let chars = text.chars();
-    let limit: i64 = chars.len() as i64;
-    let mut index = start;
-    while index < limit && (chars[index as usize] == ' ' || chars[index as usize] == '\t' || chars[index as usize] == '\n' || chars[index as usize] == '\r') {
-        index = index + 1;
+fn llm_first_choice(doc: Json) -> Option<Json> {
+    match json_text::get(doc, "choices".to_string()) {
+        Some(choices) => json_text::at(choices, 0),
+        None => None,
     }
-    index
 }
 
-fn scan_string(text: String, start: i64) -> Scan {
-    let chars = text.chars();
-    let limit: i64 = chars.len() as i64;
-    let mut index = start + 1;
-    let mut body = "".to_string();
-    while index < limit {
-        let ch = chars[index as usize];
-        if ch == '\\' && index + 1 < limit {
-            body = format!("{}{}", body, ch);
-            body = format!("{}{}", body, chars[(index + 1) as usize]);
-            index = index + 2;
-            continue;
-        }
-        if ch == '"' {
-            return Scan { value: unescape_json(body), next: index + 1, found: true };
-        }
-        body = format!("{}{}", body, ch);
-        index = index + 1;
+fn llm_choice_field(doc: Json, key: String) -> Option<Json> {
+    match llm_first_choice(doc) {
+        Some(choice) => json_text::get(choice, key),
+        None => None,
     }
-    Scan { value: "".to_string(), next: start, found: false }
 }
 
-fn scan_token(text: String, start: i64) -> Scan {
-    let chars = text.chars();
-    let limit: i64 = chars.len() as i64;
-    let mut index = start;
-    let mut body = "".to_string();
-    while index < limit {
-        let ch = chars[index as usize];
-        if ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' {
-            break;
-        }
-        body = format!("{}{}", body, ch);
-        index = index + 1;
+fn llm_message_field(doc: Json, key: String) -> Option<Json> {
+    match llm_choice_field(doc, "message".to_string()) {
+        Some(message) => json_text::get(message, key),
+        None => None,
     }
-    if index == start {
-        return Scan { value: "".to_string(), next: start, found: false };
-    }
-    Scan { value: body, next: index, found: true }
 }
 
-fn matches_at(text: String, at: i64, needle: String) -> bool {
-    let chars = text.chars();
-    let target = needle.chars();
-    let limit: i64 = chars.len() as i64;
-    let width: i64 = target.len() as i64;
-    if at < 0 {
-        return false;
+fn llm_delta_field(doc: Json, key: String) -> Option<Json> {
+    match llm_choice_field(doc, "delta".to_string()) {
+        Some(delta) => json_text::get(delta, key),
+        None => None,
     }
-    if at + width > limit {
-        return false;
-    }
-    let mut offset = 0;
-    while offset < width {
-        if chars[(at + offset) as usize] != target[offset as usize] {
-            return false;
-        }
-        offset = offset + 1;
-    }
-    true
 }
 
-fn find_field(body: String, key: String) -> Option<String> {
-    let chars = body.chars();
-    let limit: i64 = chars.len() as i64;
-    let needle = format!("\"{}\"", key);
-    let width: i64 = needle.chars().len() as i64;
-    let mut index = 0;
-    while index < limit {
-        if matches_at(body.clone(), index, needle.clone()) {
-            let mut cursor = skip_ws(body.clone(), index + width);
-            if cursor < limit {
-                if chars[cursor as usize] == ':' {
-                    cursor = skip_ws(body.clone(), cursor + 1);
-                    if cursor < limit {
-                        if chars[cursor as usize] == '"' {
-                            let scan = scan_string(body.clone(), cursor);
-                            if scan.found {
-                                return Some(scan.value);
-                            }
-                            return None;
-                        }
-                        let scan = scan_token(body.clone(), cursor);
-                        if scan.found {
-                            return Some(scan.value);
-                        }
-                        return None;
-                    }
-                    return None;
-                }
-            }
-        }
-        index = index + 1;
+fn llm_usage_field(doc: Json, key: String) -> i64 {
+    match json_text::get(doc, "usage".to_string()) {
+        Some(usage) => match json_text::get(usage, key) {
+            Some(value) => llm_json_i64(value),
+            None => 0,
+        },
+        None => 0,
     }
-    None
 }
 
 pub fn parse_count(text: String) -> Option<i64> {
@@ -1561,16 +1496,26 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
                 .clone()
         );
     }
-    let failure = find_field(body.clone(), "error".to_string());
+    let doc = checked.unwrap();
+    let failure = json_text::get(doc.clone(), "error".to_string());
     let has_error = match failure.clone() {
-        Some(value) => value != "null".to_string(),
+        Some(Json::Null) => false,
+        Some(_) => true,
         None => false,
     };
     if has_error {
-        let detail = match find_field(body.clone(), "message".to_string()) {
-            Some(message) => message,
-            None => "the endpoint returned an error object with no message".to_string(),
+        let mut detail = "the endpoint returned an error object with no message".to_string();
+        let message_opt: Option<String> = match failure {
+            Some(error_value) => match json_text::get(error_value, "message".to_string()) {
+                Some(Json::Text(message)) => Some(message),
+                _ => None,
+            },
+            None => None,
         };
+        match message_opt {
+            Some(message) => { detail = message; }
+            None => {}
+        }
         return Err(match llm_err_malformed(detail.clone()) {
             LlmError::MalformedResponse(info) => {
                 LlmError::MalformedResponse(info.with_raw_message(detail))
@@ -1578,9 +1523,10 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
             other => other,
         });
     }
-    let tool_calls = llm_extract_tool_calls(checked.unwrap());
-    let content = find_field(body.clone(), "content".to_string());
-    if content.is_none() && tool_calls.is_empty() {
+    let tool_calls = llm_extract_tool_calls(doc.clone());
+    let content_node = llm_message_field(doc.clone(), "content".to_string());
+    let has_content = content_node.is_some();
+    if !has_content && tool_calls.is_empty() {
         return Err(match llm_err_malformed("response carries no content".to_string()) {
             LlmError::MalformedResponse(info) => {
                 LlmError::MalformedResponse(info.with_raw_message(body.clone()))
@@ -1588,32 +1534,23 @@ pub fn parse_chat_response(body: String) -> Result<LlmResponse, LlmError> {
             other => other,
         });
     }
-    let mut text = match content {
-        Some(value) => value,
-        None => "".to_string(),
-    };
-    if text == "null".to_string() {
-        text = "".to_string();
+    let mut text = "".to_string();
+    match content_node {
+        Some(Json::Text(value)) => { text = value; }
+        Some(Json::Null) => {}
+        Some(other) => { text = json_text::stringify(other); }
+        None => {}
     }
-    let model = match find_field(body.clone(), "model".to_string()) {
-        Some(value) => value,
-        None => "".to_string(),
+    let model = match json_text::get(doc.clone(), "model".to_string()) {
+        Some(Json::Text(value)) => value,
+        _ => "".to_string(),
     };
-    let finish_reason = find_field(body.clone(), "finish_reason".to_string());
-    let prompt_tokens = match find_field(body.clone(), "prompt_tokens".to_string()) {
-        Some(value) => match parse_count(value) {
-            Some(count) => count,
-            None => 0,
-        },
-        None => 0,
+    let finish_reason: Option<String> = match llm_choice_field(doc.clone(), "finish_reason".to_string()) {
+        Some(Json::Text(value)) => Some(value),
+        _ => None,
     };
-    let completion_tokens = match find_field(body.clone(), "completion_tokens".to_string()) {
-        Some(value) => match parse_count(value) {
-            Some(count) => count,
-            None => 0,
-        },
-        None => 0,
-    };
+    let prompt_tokens = llm_usage_field(doc.clone(), "prompt_tokens".to_string());
+    let completion_tokens = llm_usage_field(doc, "completion_tokens".to_string());
     Ok(LlmResponse {
         body_text: text,
         model_name: model,
@@ -1665,10 +1602,28 @@ fn llm_provider_error_text(body: String) -> Option<String> {
     if body.is_empty() {
         return None;
     }
-    match find_field(body.clone(), "message".to_string()) {
-        Some(message) => Some(message),
-        None => Some(body),
+    let parsed = json_text::parse(body.clone());
+    if parsed.is_ok() {
+        let doc = parsed.unwrap();
+        let from_error: Option<String> = match json_text::get(doc.clone(), "error".to_string()) {
+            Some(error_value) => match json_text::get(error_value, "message".to_string()) {
+                Some(Json::Text(message)) => Some(message),
+                _ => None,
+            },
+            None => None,
+        };
+        if from_error.is_some() {
+            return from_error;
+        }
+        let direct: Option<String> = match json_text::get(doc, "message".to_string()) {
+            Some(Json::Text(message)) => Some(message),
+            _ => None,
+        };
+        if direct.is_some() {
+            return direct;
+        }
     }
+    Some(body)
 }
 
 fn llm_http_status_error(response: HttpResponse) -> LlmError {
@@ -2199,31 +2154,20 @@ fn llm_chunk_from_payload(payload: String) -> Result<Option<LlmStreamChunk>, Llm
             other => other,
         });
     }
-    let content = find_field(payload.clone(), "content".to_string());
-    let finish = find_field(payload, "finish_reason".to_string());
-    let done = match finish.clone() {
-        Some(reason) => reason != "null".to_string() && !reason.is_empty(),
-        None => false,
-    };
+    let doc = checked.unwrap();
+    let content = llm_delta_field(doc.clone(), "content".to_string());
+    let finish = llm_choice_field(doc, "finish_reason".to_string());
+    let mut done = false;
     let delta = match content {
-        Some(value) => {
-            if value == "null".to_string() {
-                "".to_string()
-            } else {
-                value
-            }
-        }
-        None => "".to_string(),
+        Some(Json::Text(value)) => value,
+        _ => "".to_string(),
     };
     let finish_reason: Option<String> = match finish {
-        Some(value) => {
-            if value == "null".to_string() {
-                None
-            } else {
-                Some(value)
-            }
+        Some(Json::Text(value)) => {
+            if !value.is_empty() { done = true; }
+            Some(value)
         }
-        None => None,
+        _ => None,
     };
     Ok(Some(LlmStreamChunk {
         delta_text: delta,

@@ -18,24 +18,32 @@ pub fn _xor(a: u64, b: u64) -> u64 {
 
 pub fn _pow2(n: u64) -> u64 {
     let mut result = 1u64;
-    let mut i = 0u64;
-    while i < n {
-        result = _wmul(result, 2u64);
-        i = i + 1u64;
+    let mut base = 2u64;
+    let mut e = n;
+    while e > 0u64 {
+        if e % 2u64 == 1u64 {
+            result = _wmul(result, base);
+        }
+        base = _wmul(base, base);
+        e = e / 2u64;
     }
     result
 }
 
 pub fn _shl(x: u64, n: u64) -> u64 {
+    if n >= 64u64 { return 0u64; }
     _wmul(x, _pow2(n))
 }
 
 pub fn _shr(x: u64, n: u64) -> u64 {
+    if n >= 64u64 { return 0u64; }
     x / _pow2(n)
 }
 
 pub fn _rotl(x: u64, n: u64) -> u64 {
-    _xor(_shl(x, n), _shr(x, 64u64 - n))
+    let amount = n % 64u64;
+    if amount == 0u64 { return x; }
+    _xor(_shl(x, amount), _shr(x, 64u64 - amount))
 }
 
 pub fn _splitmix(value: u64) -> u64 {
