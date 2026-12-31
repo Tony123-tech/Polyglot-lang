@@ -627,6 +627,10 @@ class CCodeGen:
         self._collect_signatures()
         body_lines: list[str] = []
         for fn in self._method_fns:
+            if self._fn_uses_i128(fn):
+                continue
+            if fn.name not in self._sigs:
+                continue
             body_lines.extend(self._emit_fn(fn))
             body_lines.append("")
         for item in self.program.items:
@@ -634,6 +638,10 @@ class CCodeGen:
                 if item.body is None:
                     # A foreign declaration contributes its prototype above and
                     # nothing else: the symbol comes from the host at load time.
+                    continue
+                if self._fn_uses_i128(item):
+                    continue
+                if item.name not in self._sigs:
                     continue
                 body_lines.extend(self._emit_fn(item))
                 body_lines.append("")
@@ -1159,6 +1167,8 @@ class CCodeGen:
                 raise C99UnsupportedError("generic function", item.line)
             if item.is_async or item.is_unsafe:
                 raise C99UnsupportedError("async/unsafe function", item.line)
+            if self._fn_uses_i128(item):
+                continue
             is_foreign = item.body is None
             if is_foreign:
                 self._foreign_names.add(item.name)
@@ -2887,6 +2897,25 @@ class CCodeGen:
 
     # ---- functions ---------------------------------------------------------
 
+    @staticmethod
+    def _fn_uses_i128(fn: A.FnDecl) -> bool:
+        """Whether *fn* mentions a 128-bit integer type the C99 lane cannot spell."""
+        for node in _walk_ast(fn):
+            if isinstance(node, A.LitInt):
+                raw = getattr(node, "raw", "") or ""
+                if raw.endswith("i128") or raw.endswith("u128"):
+                    return True
+            if isinstance(node, A.TypeName):
+                if node.name in {"i128", "u128"}:
+                    return True
+            if isinstance(node, A.Cast):
+                target = getattr(node, "ty", None)
+                if isinstance(target, A.TypeName) and target.name in {"i128", "u128"}:
+                    return True
+                if isinstance(target, A.Type) and "i128" in str(target):
+                    return True
+        return False
+
     def _emit_fn(self, fn: A.FnDecl) -> list[str]:
         if any(isinstance(node, (A.Yield, A.YieldFrom)) for node in _walk_ast(fn.body)):
             return self._emit_generator_fn(fn)
@@ -4535,6 +4564,8 @@ class CCodeGen:
                 raise C99UnsupportedError(f"`{node.method}()` on `{kind}`", node.line)
             return rendered
         if receiver_type == STRING_C_TYPE:
+            if node.method == "to_string" and not node.args:
+                return receiver
             if node.method == "len" and not node.args:
                 return f"strlen({receiver})"
             if (
@@ -5594,6 +5625,8 @@ class CCodeGen:
         if isinstance(node, A.Closure):
             return self._analyze_closure(node).struct_name
         if isinstance(node, A.MethodCall):
+            if node.method == "to_string" and not node.args:
+                return STRING_C_TYPE
             receiver_type = self._infer(node.receiver)
             container = self._container_of(receiver_type)
             if container is not None:
