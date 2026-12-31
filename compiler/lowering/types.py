@@ -485,6 +485,15 @@ def annotate(module: object) -> None:
                 )  # type: ignore[attr-defined]
             if name in {"print", "println"}:
                 return UNIT
+            if name == "block_on" and len(expr.args) == 1:  # type: ignore[attr-defined]
+                return infer(expr.args[0], env)  # type: ignore[attr-defined]
+            if name == "sleep_ms" and len(expr.args) == 1:  # type: ignore[attr-defined]
+                infer(expr.args[0], env)  # type: ignore[attr-defined]
+                return UNIT
+            if name == "timeout" and len(expr.args) == 2:  # type: ignore[attr-defined]
+                future_ty = infer(expr.args[1], env)  # type: ignore[attr-defined]
+                inner = future_ty.args[0] if (future_ty.kind in {"result", "opt"} and future_ty.args) else future_ty
+                return result(inner, STR)
             if name in {"int", "float"} and len(expr.args) == 1:  # type: ignore[attr-defined]
                 # A conversion answers a number of its own kind: without this the
                 # lanes saw an unknown type and printed it with the integer

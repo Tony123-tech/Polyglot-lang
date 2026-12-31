@@ -49,7 +49,8 @@ _INCLUDES = """#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>"""
+#include <string.h>
+#include <unistd.h>"""
 
 _CAST_HELPER = """/* `expr as usize` is the one cast the reference range-checks: a negative
    value is refused at run time instead of wrapping, so the lanes refuse it the
@@ -113,6 +114,13 @@ static double _pl_float_of_str(const char *text) {
         _pl_reject("could not convert string to float", text);
     }
     return value;
+}
+
+"""
+
+_SLEEP_HELPER = """static void _pl_sleep_ms(long long ms) {
+    if (ms < 0) ms = 0;
+    usleep((useconds_t)(ms * 1000));
 }
 
 """
@@ -309,6 +317,7 @@ class C99Lane(Lane):
         self.uses_string_conversion = False
         self.uses_string_concat = False
         self.uses_debug_str = False
+        self.uses_sleep_ms = False
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -453,6 +462,7 @@ class C99Lane(Lane):
         self.uses_string_conversion = False
         self.uses_string_concat = False
         self.uses_debug_str = False
+        self.uses_sleep_ms = False
         self.temps = 0
         # Flatten `mod` blocks so their items share the same namespace.
         items: list = []
@@ -558,6 +568,7 @@ class C99Lane(Lane):
         parts.append(_HELPERS if self.uses_upper else "")
         parts.append(_CAST_HELPER if self.uses_cast_check else "")
         parts.append(_CONVERSION_HELPER if self.uses_string_conversion else "")
+        parts.append(_SLEEP_HELPER if self.uses_sleep_ms else "")
         parts.append(_CONCAT_HELPER if self.uses_string_concat else "")
         parts.append(_DEBUG_STR_HELPER if self.uses_debug_str else "")
         if self.protos:
@@ -747,6 +758,19 @@ class C99Lane(Lane):
 
     # -- functions -------------------------------------------------------
 
+    def _contains_yield(self, node: object) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, irl.EYield) or isinstance(node, irl.EYieldFrom):
+            return True
+        if isinstance(node, (list, tuple)):
+            return any(self._contains_yield(x) for x in node)
+        if hasattr(node, "__dataclass_fields__"):
+            for field_name in node.__dataclass_fields__:
+                if self._contains_yield(getattr(node, field_name)):
+                    return True
+        return False
+
     def enter_function(self, fn: irl.IFn) -> None:
         self.cnames = {}
         self.name_seq = 0
@@ -755,9 +779,9 @@ class C99Lane(Lane):
                 self.cnames[pattern.name] = pattern.name
 
     def function(self, fn: irl.IFn) -> None:
-        if getattr(fn, "is_async", False):
+        if getattr(fn, "is_async", False) and self._contains_yield(fn.body):
             raise self.fail(
-                "async functions need a coroutine runtime, which this lane does not model",
+                "async generators need a suspended frame, which this lane does not model",
                 fn,
             )
         if fn.body is None:
@@ -1209,10 +1233,9 @@ class C99Lane(Lane):
                 expr,
             )
         if kind is irl.EAwait:
-            raise self.fail(
-                "async await needs a coroutine runtime, which this lane does not model",
-                expr,
-            )
+            # In this lane's synchronous subset an await just evaluates the
+            # inner future, which has already run to completion.
+            return self.expr(expr.expr)
         raise self.fail("this expression has no C form in this lane", expr)
 
     def array_value(self, expr: irl.EArray) -> str:
@@ -1348,6 +1371,27 @@ class C99Lane(Lane):
                 helper = "_pl_int_of_str" if name == "int" else "_pl_float_of_str"
                 return f"{helper}({self.expr(arg)})"
             return f"(({target})({self.expr(arg)}))"
+        if name == "block_on":
+            if len(expr.args) != 1:
+                raise self.fail("`block_on` takes one future", expr)
+            return self.expr(expr.args[0])
+        if name == "sleep_ms":
+            if len(expr.args) != 1:
+                raise self.fail("`sleep_ms` takes one duration", expr)
+            self.uses_sleep_ms = True
+            return f"_pl_sleep_ms({self.expr(expr.args[0])})"
+        if name == "timeout":
+            if len(expr.args) != 2:
+                raise self.fail("`timeout` takes a duration and a future", expr)
+            ty = expr.ty
+            payload = ty.args[0] if (ty is not None and ty.args) else Ty("unknown")
+            name_suffix = self.payload_name(payload)
+            return f"_pl_res_{name_suffix}_ok({self.expr(expr.args[1])})"
+        if name == "spawn":
+            raise self.fail(
+                "`spawn` needs a coroutine runtime, which this lane does not model",
+                expr,
+            )
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         # The argument types were settled by the shared pass, so a bare `None`
         # knows which Option it belongs to at the call site.
@@ -2230,6 +2274,8 @@ class C99Lane(Lane):
             base_letter = "s"
             base = "%s"
         elif ty_kind == "struct":
+            raise self.fail(f"printing a {ty.text} has no C form")
+        elif ty_kind == "result":
             raise self.fail(f"printing a {ty.text} has no C form")
         else:
             base_letter = "d"

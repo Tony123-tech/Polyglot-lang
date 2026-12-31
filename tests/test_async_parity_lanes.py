@@ -34,6 +34,9 @@ EXPECTED = {
 }
 
 
+C99_SUPPORTED = {"async_fn_value", "nested_await"}
+REFUSED_C99 = {"timeout_ok", "async_result", "spawn_await", "select_first"}
+
 def _zig() -> str | None:
     import shutil
     found = shutil.which("zig")
@@ -79,7 +82,26 @@ def test_python_lane_matches_reference(name: str) -> None:
     assert finished.stdout == EXPECTED[name]
 
 
-@pytest.mark.parametrize("name", sorted(EXPECTED))
+@pytest.mark.parametrize("name", sorted(C99_SUPPORTED))
+def test_c99_lane_matches_reference(name: str) -> None:
+    if _cc() is None:
+        pytest.skip("cc is not installed")
+    path = CASES / f"{name}.poly"
+    module = driver.lower_text(path.read_text(encoding="utf-8"))
+    text = C99Lane().emit(module)
+    import tempfile, os, subprocess
+    work = Path(tempfile.mkdtemp(prefix="pl-c99-"))
+    src = work / "probe.c"
+    binary = work / "probe"
+    src.write_text(text)
+    build = subprocess.run(["cc", str(src), "-o", str(binary)], check=False, capture_output=True, text=True, timeout=300)
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(binary)], check=False, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == EXPECTED[name]
+
+
+@pytest.mark.parametrize("name", sorted(REFUSED_C99))
 def test_c99_lane_refuses_async(name: str) -> None:
     path = CASES / f"{name}.poly"
     module = driver.lower_text(path.read_text(encoding="utf-8"))
