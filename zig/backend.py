@@ -4544,6 +4544,10 @@ fn PolyVec(comptime T: type) type {
             isinstance(arm.pattern, PatSlice) for arm in expr.arms
         ):
             return self._emit_slice_match(subject, expr)
+        if any(arm.guard is not None for arm in expr.arms):
+            raise ZigUnsupportedError(
+                "match guards are not supported on the zig backend", expr
+            )
         lines = [f"switch ({subject}) {{"]
         has_else = False
         for arm in expr.arms:
@@ -4632,6 +4636,10 @@ fn PolyVec(comptime T: type) type {
     def _emit_option_match(
         self, subject: str, subject_type: str, expr: MatchExpr
     ) -> str:
+        if any(arm.guard is not None for arm in expr.arms):
+            raise ZigUnsupportedError(
+                "match guards are not supported on the zig backend", expr
+            )
         some_arm = None
         none_arm = None
         err_arm = None
