@@ -87,6 +87,7 @@ const FLAG_IGNORE_WHITESPACE: i64 = 4;
 
 const DEFAULT_BUDGET: i64 = 2000000;
 const MAX_INSTS: i64 = 50000;
+const MAX_PARSE_DEPTH: i64 = 256;
 
 struct ReToken {
     kind: i64,
@@ -826,6 +827,7 @@ struct ReParser {
     groups: i64,
     names: Vec<String>,
     error: String,
+    depth: i64,
 }
 
 impl ReParser {
@@ -865,10 +867,24 @@ impl ReParser {
     }
 
     fn expr(&mut self) -> i64 {
-        return self.alt();
+        self.depth = self.depth + 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.error = "compile: pattern is too deeply nested".to_string();
+            self.depth = self.depth - 1;
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
+        let result = self.alt();
+        self.depth = self.depth - 1;
+        return result;
     }
 
     fn alt(&mut self) -> i64 {
+        self.depth = self.depth + 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.error = "compile: pattern is too deeply nested".to_string();
+            self.depth = self.depth - 1;
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
         let mut left = self.concat();
         while self.error.len() == 0 {
             if self.peek() != 2 {
@@ -878,10 +894,17 @@ impl ReParser {
             let right = self.concat();
             left = self.push_node(3, left, right, -1, "".to_string());
         }
+        self.depth = self.depth - 1;
         return left;
     }
 
     fn concat(&mut self) -> i64 {
+        self.depth = self.depth + 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.error = "compile: pattern is too deeply nested".to_string();
+            self.depth = self.depth - 1;
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
         let mut items: Vec<i64> = Vec::new();
         while self.error.len() == 0 {
             let kind = self.peek();
@@ -897,6 +920,7 @@ impl ReParser {
             items.push(self.repeat_node());
         }
         if items.len() == 0 {
+            self.depth = self.depth - 1;
             return self.push_node(8, -1, -1, -1, "".to_string());
         }
         let mut acc = items[0];
@@ -905,10 +929,17 @@ impl ReParser {
             acc = self.push_node(2, acc, items[i as usize], -1, "".to_string());
             i = i + 1;
         }
+        self.depth = self.depth - 1;
         return acc;
     }
 
     fn repeat_node(&mut self) -> i64 {
+        self.depth = self.depth + 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.error = "compile: pattern is too deeply nested".to_string();
+            self.depth = self.depth - 1;
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
         let mut node = self.atom();
         let mut running = true;
         while running {
@@ -937,6 +968,7 @@ impl ReParser {
                 }
             }
         }
+        self.depth = self.depth - 1;
         return node;
     }
 
@@ -985,27 +1017,38 @@ impl ReParser {
     }
 
     fn atom(&mut self) -> i64 {
+        self.depth = self.depth + 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.error = "compile: pattern is too deeply nested".to_string();
+            self.depth = self.depth - 1;
+            return self.push_node(8, -1, -1, -1, "".to_string());
+        }
         let kind = self.peek();
         if kind == 1 {
             let ch = self.toks[self.pos as usize].ch.clone();
             self.pos = self.pos + 1;
+            self.depth = self.depth - 1;
             return self.push_node(1, -1, -1, -1, ch);
         }
         if kind == 9 {
             self.pos = self.pos + 1;
+            self.depth = self.depth - 1;
             return self.push_node(9, -1, -1, -1, "".to_string());
         }
         if kind == 10 {
             let node = self.push_class();
             self.pos = self.pos + 1;
+            self.depth = self.depth - 1;
             return node;
         }
         if kind == 11 {
             self.pos = self.pos + 1;
+            self.depth = self.depth - 1;
             return self.push_node(11, -1, -1, -1, "".to_string());
         }
         if kind == 12 {
             self.pos = self.pos + 1;
+            self.depth = self.depth - 1;
             return self.push_node(12, -1, -1, -1, "".to_string());
         }
         if kind == 16 {
@@ -1015,8 +1058,10 @@ impl ReParser {
                 self.error = "compile: \\"
                     + index.to_string()
                     + " refers to a group that is not closed yet";
+                self.depth = self.depth - 1;
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
+            self.depth = self.depth - 1;
             return self.push_node(18, index, -1, -1, "".to_string());
         }
         if kind == 17 {
@@ -1032,8 +1077,10 @@ impl ReParser {
             }
             if at < 0 {
                 self.error = "compile: (?P=" + wanted + ") names a group that is not closed yet";
+                self.depth = self.depth - 1;
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
+            self.depth = self.depth - 1;
             return self.push_node(18, at, -1, -1, "".to_string());
         }
         if kind == 18 || kind == 19 || kind == 20 || kind == 21 {
@@ -1043,38 +1090,48 @@ impl ReParser {
             // alternatives and nested assertions.
             let inner = self.expr();
             if self.error.len() > 0 {
+                self.depth = self.depth - 1;
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
             if self.peek() != 4 {
                 self.error = "compile: unbalanced parenthesis".to_string();
+                self.depth = self.depth - 1;
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
             self.pos = self.pos + 1;
             if kind == 18 {
+                self.depth = self.depth - 1;
                 return self.push_node(20, inner, -1, -1, "".to_string());
             }
             if kind == 19 {
+                self.depth = self.depth - 1;
                 return self.push_node(21, inner, -1, -1, "".to_string());
             }
             let width = re_node_width(self.nodes.clone(), inner);
             if width < 0 {
                 self.error = "compile: lookbehind requires a fixed width".to_string();
+                self.depth = self.depth - 1;
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
             if kind == 20 {
+                self.depth = self.depth - 1;
                 return self.push_node(22, inner, width, -1, "".to_string());
             }
+            self.depth = self.depth - 1;
             return self.push_node(23, inner, width, -1, "".to_string());
         }
         if kind == 22 || kind == 23 {
             self.pos = self.pos + 1;
             if kind == 22 {
+                self.depth = self.depth - 1;
                 return self.push_node(24, -1, -1, -1, "".to_string());
             }
+            self.depth = self.depth - 1;
             return self.push_node(25, -1, -1, -1, "".to_string());
         }
         if kind == 15 {
             self.error = "compile: a repetition has nothing to repeat".to_string();
+            self.depth = self.depth - 1;
             return self.push_node(8, -1, -1, -1, "".to_string());
         }
         if kind == 3 || kind == 13 || kind == 14 {
@@ -1096,37 +1153,46 @@ impl ReParser {
             }
             let inner = self.expr();
             if self.error.len() > 0 {
+                self.depth = self.depth - 1;
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
             if self.peek() != 4 {
                 self.error = "compile: unbalanced parenthesis".to_string();
+                self.depth = self.depth - 1;
                 return self.push_node(8, -1, -1, -1, "".to_string());
             }
             self.pos = self.pos + 1;
             if kind == 13 {
                 // `(?:…)` groups for precedence and for a repetition to hang
                 // on, but takes no capture slot.
+                self.depth = self.depth - 1;
                 return self.push_node(16, inner, -1, -1, "".to_string());
             }
+            self.depth = self.depth - 1;
             return self.push_node(7, inner, -1, mine, "".to_string());
         }
         if kind == 4 {
             self.error = "compile: unbalanced parenthesis".to_string();
+            self.depth = self.depth - 1;
             return self.push_node(8, -1, -1, -1, "".to_string());
         }
         if kind == 5 {
             self.error = "compile: a repetition has nothing to repeat".to_string();
+            self.depth = self.depth - 1;
             return self.push_node(8, -1, -1, -1, "".to_string());
         }
         if kind == 6 {
             self.error = "compile: a repetition has nothing to repeat".to_string();
+            self.depth = self.depth - 1;
             return self.push_node(8, -1, -1, -1, "".to_string());
         }
         if kind == 7 {
             self.error = "compile: a repetition has nothing to repeat".to_string();
+            self.depth = self.depth - 1;
             return self.push_node(8, -1, -1, -1, "".to_string());
         }
         self.error = "compile: expected an expression".to_string();
+        self.depth = self.depth - 1;
         return self.push_node(8, -1, -1, -1, "".to_string());
     }
 }
@@ -2817,6 +2883,7 @@ pub fn compile_with(pattern: String, flags: i64, budget: i64) -> Result<Regex, S
         groups: 0,
         names: Vec::new(),
         error: "".to_string(),
+        depth: 0,
     };
     let root = parser.expr();
     if parser.error.len() > 0 {
