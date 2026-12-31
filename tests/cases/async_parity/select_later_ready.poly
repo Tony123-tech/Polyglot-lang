@@ -1,0 +1,13 @@
+async fn slow() -> i64 {
+    sleep_ms(60).await;
+    print("slow-end");
+    2
+}
+
+async fn quick() -> i64 { 7 }
+
+async fn main_async() -> i64 {
+    select! { a = slow() => a, b = quick() => b }
+}
+
+fn main() { print(block_on(main_async())); }

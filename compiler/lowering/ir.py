@@ -409,6 +409,10 @@ class EMacro(Expr):
     path: str = ""
     args: list[Expr] = field(default_factory=list)
     raw: str | None = None
+    #: `select!` arms parsed and typed by the shared pass: (name, future, handler).
+    select_arms: list[tuple[str, Expr, Expr]] = field(default_factory=list)
+    #: Why the raw `select!` arm text could not be parsed, empty when it parsed.
+    select_error: str = ""
 
 
 @dataclass

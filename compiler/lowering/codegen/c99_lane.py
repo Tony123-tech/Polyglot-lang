@@ -1587,6 +1587,51 @@ class C99Lane(Lane):
         lines.append("_pl_task;")
         return "({ " + " ".join(lines) + " })"
 
+    def select_macro(self, expr: irl.EMacro) -> str:
+        """The first arm runs; later arms stay unstarted (lazy task model)."""
+        if expr.select_error:
+            raise self.fail(expr.select_error, expr)
+        arms = expr.select_arms
+        if not arms:
+            raise self.fail("`select!` needs at least one arm", expr)
+        result_ty = expr.ty
+        if result_ty is None or not result_ty.is_known:
+            raise self.fail("`select!` result type was not settled", expr)
+        binding, future, handler = arms[0]
+        future_ty = future.ty or Ty("unknown")
+        payload = (
+            future_ty.args[0]
+            if future_ty.kind == "task" and future_ty.args
+            else future_ty
+        )
+        if payload.kind == "unknown":
+            raise self.fail("`select!` arm future type was not settled", expr)
+        future_code = self.expr(future)
+        if future_ty.kind == "task":
+            suffix = self.payload_name(payload)
+            self.tasks[suffix] = payload
+            if payload.kind != "unit":
+                self.c_type(payload, "select future value")
+            future_code = f"_pl_task_{suffix}_join({future_code})"
+        arm_temp = self.temp("arm")
+        if payload.kind == "unit":
+            future_stmt = f"long long {arm_temp} = 0; {future_code};"
+        else:
+            storage = self.c_type(payload, "select future value")
+            future_stmt = f"{storage} {arm_temp} = {future_code};"
+        with self.name_scope():
+            self.cnames[binding] = arm_temp
+            if result_ty.kind == "unit":
+                handler_code = self.expr(handler)
+                return f"({{ {future_stmt} {handler_code}; }})"
+            result_temp = self.temp("sel")
+            handler_code = self.value(handler, result_ty)
+            result_storage = self.c_type(result_ty, "select result")
+            return (
+                f"({{ {future_stmt} {result_storage} {result_temp} = "
+                f"{handler_code}; {result_temp}; }})"
+            )
+
     def expr_method(self, expr: irl.EMethod) -> str:
         recv = self.wrap(expr.receiver)
         ty = expr.receiver.ty or Ty("unknown")
@@ -2661,9 +2706,11 @@ class C99Lane(Lane):
             return self.printf(expr.args, newline=True)
         if name == "print":
             return self.printf(expr.args, newline=False)
-        if name in {"select", "join"}:
+        if name == "select":
+            return self.select_macro(expr)
+        if name == "join":
             raise self.fail(
-                f"`{name}!` needs a coroutine runtime, which this lane does not model",
+                "`join!` needs a coroutine runtime, which this lane does not model",
                 expr,
             )
         raise self.fail(f"the `{expr.path}` macro has no C form", expr)

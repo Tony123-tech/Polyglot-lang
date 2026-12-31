@@ -1,0 +1,9 @@
+async fn first() -> i64 { 10 }
+
+async fn second() -> i64 { 20 }
+
+async fn main_async() -> i64 {
+    select! { a = first() => a, b = second() => b }
+}
+
+fn main() { print(block_on(main_async())); }

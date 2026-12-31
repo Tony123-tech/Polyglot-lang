@@ -1852,12 +1852,69 @@ class ZigLane(Lane):
         name = expr.path.rstrip("!")
         if name in {"println", "print"}:
             return self.printf(expr.args)
-        if name in {"select", "join"}:
+        if name == "select":
+            return self.select_macro(expr)
+        if name == "join":
             raise self.fail(
-                f"`{name}!` needs a coroutine runtime, which this lane does not model",
+                "`join!` needs a coroutine runtime, which this lane does not model",
                 expr,
             )
         raise self.fail(f"the `{expr.path}` macro has no Zig form", expr)
+
+    def select_macro(self, expr: irl.EMacro) -> str:
+        """The first arm runs; later arms stay unstarted (lazy task model)."""
+        if expr.select_error:
+            raise self.fail(expr.select_error, expr)
+        arms = expr.select_arms
+        if not arms:
+            raise self.fail("`select!` needs at least one arm", expr)
+        result_ty = expr.ty
+        if result_ty is None or not result_ty.is_known:
+            raise self.fail("`select!` result type was not settled", expr)
+        binding, future, handler = arms[0]
+        if any(binding in scope for scope in self.scopes):
+            raise self.fail(
+                f"a select arm binding `{binding}` that shadows an outer one", expr
+            )
+        future_ty = future.ty or Ty("unknown")
+        payload = (
+            future_ty.args[0]
+            if future_ty.kind == "task" and future_ty.args
+            else future_ty
+        )
+        if payload.kind == "unknown":
+            raise self.fail("`select!` arm future type was not settled", expr)
+        future_code = self.expr(future)
+        if future_ty.kind == "task":
+            self.uses_tasks = True
+            if payload.kind == "unit":
+                label = self.temp("blk")
+                future_code = (
+                    f"{label}: {{ _ = _pl_task_join(i64, {future_code}); "
+                    f"break :{label} {{}}; }}"
+                )
+            else:
+                future_code = (
+                    f"_pl_task_join({self.c_type(payload, 'select future value')}, "
+                    f"{future_code})"
+                )
+        if payload.kind == "unit":
+            future_stmt = f"_ = {future_code};"
+        else:
+            storage = self.c_type(payload, "select future value")
+            future_stmt = f"const {binding}: {storage} = {future_code};"
+        label = self.temp("blk")
+        self.scopes.append({binding})
+        try:
+            if result_ty.kind == "unit":
+                handler_code = self.expr(handler)
+                return (
+                    f"({label}: {{ {future_stmt} {handler_code}; }})"
+                )
+            handler_code = self.value(handler, result_ty)
+        finally:
+            self.scopes.pop()
+        return f"({label}: {{ {future_stmt} break :{label} {handler_code}; }})"
 
     def expr_cast(self, expr: irl.ECast) -> str:
         target = expr.target.ty

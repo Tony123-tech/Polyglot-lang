@@ -281,6 +281,74 @@ def _split_top(text: str) -> list[str]:
     return parts
 
 
+def _select_split(text: str, sep: str) -> list[str]:
+    """Split *text* on *sep* at paren/brace/bracket depth zero."""
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in "({[":
+            depth += 1
+            current.append(char)
+        elif char in ")}]":
+            depth = max(0, depth - 1)
+            current.append(char)
+        elif depth == 0 and text.startswith(sep, index):
+            parts.append("".join(current))
+            current = []
+            index += len(sep)
+            continue
+        else:
+            current.append(char)
+        index += 1
+    if current:
+        parts.append("".join(current))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def select_arm_texts(raw: object) -> list[tuple[str, str, str]]:
+    """Split raw ``select!`` token text into (name, future, handler) strands."""
+    if not isinstance(raw, str):
+        raise ValueError(
+            "`select!` takes braces: `select! { name = future => handler }`"
+        )
+    arms: list[tuple[str, str, str]] = []
+    for arm in _select_split(raw, ","):
+        halves = _select_split(arm, "=>")
+        if len(halves) != 2:
+            raise ValueError(f"`select!` arm `{arm}` has no `=>` handler")
+        binding_parts = _select_split(halves[0], "=")
+        if len(binding_parts) != 2:
+            raise ValueError(
+                f"`select!` arm `{arm}` must bind a name: `name = future => ...`"
+            )
+        name = binding_parts[0].strip()
+        if not name.isidentifier():
+            raise ValueError(f"`select!` arm `{arm}` must bind an identifier")
+        future_text = binding_parts[1].strip()
+        handler_text = halves[1].strip()
+        if not future_text or not handler_text:
+            raise ValueError(f"`select!` arm `{arm}` has an empty future or handler")
+        arms.append((name, future_text, handler_text))
+    if not arms:
+        raise ValueError("`select!` needs at least one arm")
+    return arms
+
+
+def select_fragment(text: str):
+    """Lower one Polyglot expression fragment to a shared IR node."""
+    from compiler.core.lexer import Lexer
+    from compiler.core.parser import Parser
+    from compiler.lowering import lower as _lower
+
+    tokens = Lexer(text).lex()
+    parser = Parser(tokens)
+    return _lower._expr(parser.parse_expr())
+
+
 def common(left: Ty, right: Ty) -> Ty:
     """The type two branches agree on, without inventing a coercion."""
     if left == right:
@@ -642,6 +710,40 @@ def annotate(module: object) -> None:
         if kind is irl.EContinue:
             return UNIT
         if kind is irl.EMacro:
+            if expr.path.rstrip("!") == "select":  # type: ignore[attr-defined]
+                try:
+                    specs = select_arm_texts(expr.raw)  # type: ignore[attr-defined]
+                except ValueError as error:
+                    expr.select_error = str(error)  # type: ignore[attr-defined]
+                    return UNKNOWN
+                arms: list[tuple[str, irl.Expr, irl.Expr]] = []
+                arm_types: list[Ty] = []
+                for binding, future_text, handler_text in specs:
+                    try:
+                        future_ir = select_fragment(future_text)
+                        handler_ir = select_fragment(handler_text)
+                    except Exception as error:  # malformed arm: lane reports it
+                        expr.select_error = (  # type: ignore[attr-defined]
+                            f"`select!` arm `{binding}` has no lowerable form: {error}"
+                        )
+                        return UNKNOWN
+                    future_ty = infer(future_ir, env)
+                    payload = (
+                        future_ty.args[0]
+                        if future_ty.kind == "task" and future_ty.args
+                        else future_ty
+                    )
+                    env.push()
+                    env.bind(binding, payload)
+                    handler_ty = infer(handler_ir, env)
+                    env.pop()
+                    arms.append((binding, future_ir, handler_ir))
+                    arm_types.append(handler_ty)
+                expr.select_arms = arms  # type: ignore[attr-defined]
+                out = UNKNOWN
+                for arm_ty in arm_types:
+                    out = common(out, arm_ty)
+                return out
             for arg in expr.args:  # type: ignore[attr-defined]
                 infer(arg, env)
             return UNIT
