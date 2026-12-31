@@ -4713,6 +4713,8 @@ class RustCodegen:
         try:
             for arm in m.arms:
                 self._emit_match_arm(arm)
+            if any(getattr(arm, "guard", None) is not None for arm in m.arms) and not self._has_unguarded_catchall(m.arms):
+                self.emit("_ => panic!(\"non-exhaustive match\"),")
         finally:
             self._match_error_type = previous_match_error
         self.dedent()
@@ -4801,6 +4803,15 @@ class RustCodegen:
             self.emit("}")
         else:
             self.emit(f"{pat}{guard} => {self.expr_to_rust(body)},")
+
+    def _has_unguarded_catchall(self, arms) -> bool:
+        """True when some arm is an irrefutable pattern without a guard."""
+        for arm in arms:
+            if getattr(arm, "guard", None) is not None:
+                continue
+            if isinstance(arm.pattern, (PatWildcard, PatIdent, PatBinding)):
+                return True
+        return False
 
     @staticmethod
     def _err_binding_name(pattern: Pattern) -> str | None:
@@ -6583,6 +6594,8 @@ class RustCodegen:
             if nested is not None:
                 return f"({nested})"
             scrutinee = self._match_scrutinee(e.scrutinee, e.arms)
+            if any(getattr(arm, "guard", None) is not None for arm in e.arms) and not self._has_unguarded_catchall(e.arms):
+                arms.append("_ => panic!(\"non-exhaustive match\")")
             return f"(match {scrutinee} {{ {', '.join(arms)} }})"
         if isinstance(e, Loop):
             return "/* loop-expr not supported as value */"
