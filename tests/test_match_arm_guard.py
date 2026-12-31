@@ -143,20 +143,48 @@ def test_native_target_syntax():
 # ---------------------------------------------------------------------------
 
 
-def test_zig_rejects_guard_with_diagnostic():
+def test_zig_supports_guard():
     if shutil.which("zig") is None:
         pytest.skip("no zig on PATH")
-    from zig.backend import ZigUnsupportedError
-
     source = (
         "fn main() -> i64 {\n"
         "    let x: Option<i64> = Some(15);\n"
         "    let r: i64 = match x { Some(v) if v > 10 => 100, Some(v) if v <= 10 => 50, None => 0 };\n"
         "    r\n"
-        "}"
+        "}\n"
     )
-    with pytest.raises(ZigUnsupportedError):
-        get_backend("zig", trusted=True).compile(_program(source))
+    ns = get_backend("zig", trusted=True).compile(_program(source))
+    assert ns["main"]() == 100
+    ns = get_backend("zig", trusted=True).compile(_program(source))
+    assert ns["main"]() == 100
+
+def test_zig_guard_false_falls_through():
+    if shutil.which("zig") is None:
+        pytest.skip("no zig on PATH")
+    source = (
+        "fn main() -> i64 {\n"
+        "    let x: Option<i64> = Some(5);\n"
+        "    let r: i64 = match x { Some(v) if v > 10 => 100, Some(v) if v <= 10 => 50, None => 0 };\n"
+        "    r\n"
+        "}\n"
+    )
+    ns = get_backend("zig", trusted=True).compile(_program(source))
+    assert ns["main"]() == 50
+
+
+def test_zig_binding_inside_guard():
+    if shutil.which("zig") is None:
+        pytest.skip("no zig on PATH")
+    source = (
+        "fn f(n: i64) -> i64 { match n { v if v > 10 => v * 2, _ => 0 } }\n"
+    )
+    # zig backend does not support integer match guards via the general path? It does.
+    src = "fn main() -> i64 {\n" + "    " + source.strip() + "\n" + "    0\n" + "}\n"
+    # Use direct function call instead:
+    source2 = "fn f(n: i64) -> i64 { match n { v if v > 10 => v * 2, _ => 0 } }"
+    ns = get_backend("zig", trusted=True).compile(_program(source2))
+    assert ns["f"](15) == 30
+    assert ns["f"](5) == 0
 
 
 def test_c99_rejects_nothing_extra():
