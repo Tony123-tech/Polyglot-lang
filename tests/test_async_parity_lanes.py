@@ -31,13 +31,30 @@ EXPECTED = {
     "select_first": "1\n",
     "timeout_ok": "7\n",
     "async_result": "Ok(3)\n",
+    "join_completed": "10\n",
+    "drop_handle": "main\nnoise\n1\n",
+    "task_error": "-1\n",
 }
 
 
-C99_SUPPORTED = {"async_fn_value", "nested_await"}
-REFUSED_C99 = {"timeout_ok", "async_result", "spawn_await", "select_first"}
-ZIG_SUPPORTED = {"async_fn_value", "nested_await"}
-REFUSED_ZIG = {"timeout_ok", "async_result", "spawn_await", "select_first"}
+C99_SUPPORTED = {
+    "async_fn_value",
+    "nested_await",
+    "spawn_await",
+    "join_completed",
+    "drop_handle",
+    "task_error",
+}
+REFUSED_C99 = {"timeout_ok", "async_result", "select_first"}
+ZIG_SUPPORTED = {
+    "async_fn_value",
+    "nested_await",
+    "spawn_await",
+    "join_completed",
+    "drop_handle",
+    "task_error",
+}
+REFUSED_ZIG = {"timeout_ok", "async_result", "select_first"}
 
 def _zig() -> str | None:
     import shutil
@@ -149,24 +166,37 @@ def test_zig_lane_refuses_async(name: str) -> None:
     assert refusal.value.lane == "zig"
 
 
-def test_zig_lane_refuses_join_and_async_generator() -> None:
-    join_source = """async fn one() -> i64 { 1 }
+JOIN_SOURCE = """async fn one() -> i64 { 1 }
 async fn pair() -> i64 {
     let r = join!(one(), one());
     r.0
 }
 fn main() { print(block_on(pair())); }
 """
-    with pytest.raises(NotLowered) as refusal:
-        ZigLane().emit(driver.lower_text(join_source))
-    assert refusal.value.lane == "zig"
-    assert "coroutine runtime" in str(refusal.value)
-    gen_source = """async fn gen() -> i64 {
+GEN_SOURCE = """async fn gen() -> i64 {
     yield 1;
     0
 }
 """
+
+
+def test_zig_lane_refuses_join_and_async_generator() -> None:
     with pytest.raises(NotLowered) as refusal:
-        ZigLane().emit(driver.lower_text(gen_source))
+        ZigLane().emit(driver.lower_text(JOIN_SOURCE))
     assert refusal.value.lane == "zig"
+    assert "coroutine runtime" in str(refusal.value)
+    with pytest.raises(NotLowered) as refusal:
+        ZigLane().emit(driver.lower_text(GEN_SOURCE))
+    assert refusal.value.lane == "zig"
+    assert "suspended frame" in str(refusal.value)
+
+
+def test_c99_lane_refuses_join_and_async_generator() -> None:
+    with pytest.raises(NotLowered) as refusal:
+        C99Lane().emit(driver.lower_text(JOIN_SOURCE))
+    assert refusal.value.lane == "c99"
+    assert "coroutine runtime" in str(refusal.value)
+    with pytest.raises(NotLowered) as refusal:
+        C99Lane().emit(driver.lower_text(GEN_SOURCE))
+    assert refusal.value.lane == "c99"
     assert "suspended frame" in str(refusal.value)

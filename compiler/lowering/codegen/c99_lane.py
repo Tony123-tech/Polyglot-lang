@@ -125,6 +125,28 @@ _SLEEP_HELPER = """static void _pl_sleep_ms(long long ms) {
 
 """
 
+_TASK_PENDING_HELPER = """/* Spawned tasks wait here until awaited or drained by block_on(). */
+typedef struct { void *task; void (*join)(void *); } _PlPendingTask;
+static _PlPendingTask _pl_pending_tasks[256];
+static int _pl_pending_count = 0;
+static void _pl_pending_add(void *task, void (*join)(void *)) {
+    if (_pl_pending_count < 256) {
+        _pl_pending_tasks[_pl_pending_count].task = task;
+        _pl_pending_tasks[_pl_pending_count].join = join;
+        _pl_pending_count += 1;
+    }
+}
+static void _pl_drain(void) {
+    int index = 0;
+    while (index < _pl_pending_count) {
+        _pl_pending_tasks[index].join(_pl_pending_tasks[index].task);
+        index += 1;
+    }
+    _pl_pending_count = 0;
+}
+
+"""
+
 _HELPERS = """/* Helpers every program from this lane carries. */
 static char *_pl_upper(const char *text) {
     size_t length = strlen(text);
@@ -318,6 +340,10 @@ class C99Lane(Lane):
         self.uses_string_concat = False
         self.uses_debug_str = False
         self.uses_sleep_ms = False
+        self.uses_drain = False
+        self.tasks: dict[str, Ty] = {}
+        self.task_sites: list[str] = []
+        self.task_seq = 0
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -431,6 +457,17 @@ class C99Lane(Lane):
             name = self.payload_name(value_ty)
             self.results[name] = value_ty
             return f"_PlRes_{name}"
+        if ty.kind == "task":
+            if not ty.args:
+                raise self.fail("a task with no result type")
+            payload = ty.args[0]
+            if payload.kind == "unknown":
+                raise self.fail("no settled type for a task result")
+            name = self.payload_name(payload)
+            self.tasks[name] = payload
+            if payload.kind != "unit":
+                self.c_type(payload, "task result")
+            return f"_PlTask_{name} *"
         if ty.kind == "opt":
             payload = ty.args[0] if ty.args else Ty("unknown")
             if payload.kind == "opt":
@@ -463,6 +500,10 @@ class C99Lane(Lane):
         self.uses_string_concat = False
         self.uses_debug_str = False
         self.uses_sleep_ms = False
+        self.uses_drain = False
+        self.tasks = {}
+        self.task_sites = []
+        self.task_seq = 0
         self.temps = 0
         # Flatten `mod` blocks so their items share the same namespace.
         items: list = []
@@ -571,9 +612,15 @@ class C99Lane(Lane):
         parts.append(_SLEEP_HELPER if self.uses_sleep_ms else "")
         parts.append(_CONCAT_HELPER if self.uses_string_concat else "")
         parts.append(_DEBUG_STR_HELPER if self.uses_debug_str else "")
+        if self.uses_drain or self.tasks:
+            parts.append(_TASK_PENDING_HELPER)
         if self.protos:
             parts.append("")
             parts.extend(f"{proto};" for proto in self.protos)
+        tasks = self.task_decls()
+        if tasks:
+            parts.append("")
+            parts.append(tasks)
         parts.append("")
         parts.append(self.body.text().rstrip("\n"))
         parts.append("")
@@ -758,6 +805,72 @@ class C99Lane(Lane):
 
     # -- functions -------------------------------------------------------
 
+    def task_storage(self, ty: Ty) -> str:
+        """C storage for a task result; unit gets a dummy slot."""
+        if ty.kind == "unit":
+            return "long long"
+        return self.c_type(ty, "task result")
+
+    def task_decls(self) -> str:
+        blocks: list[str] = []
+        for name, payload in sorted(self.tasks.items()):
+            storage = self.task_storage(payload)
+            zero = "0" if payload.kind == "unit" else self.zero(payload)
+            block = [
+                f"typedef struct {{ bool done; {storage} value; void *ctx; "
+                f"void (*run)(void *, {storage} *); }} _PlTask_{name};",
+            ]
+            if payload.kind == "unit":
+                block.extend(
+                    [
+                        f"static void _pl_task_{name}_join(_PlTask_{name} *task) {{",
+                        "    if (task == NULL) return;",
+                        "    if (!task->done) {",
+                        "        task->run(task->ctx, &task->value);",
+                        "        task->done = true;",
+                        "        free(task->ctx);",
+                        "        task->ctx = NULL;",
+                        "    }",
+                        "}",
+                        f"static void _pl_task_{name}_join_void(void *raw) {{",
+                        f"    _pl_task_{name}_join((_PlTask_{name} *)raw);",
+                        "}",
+                    ]
+                )
+            else:
+                block.extend(
+                    [
+                        f"static {storage} _pl_task_{name}_join(_PlTask_{name} *task) {{",
+                        f"    if (task == NULL) return {zero};",
+                        "    if (!task->done) {",
+                        "        task->run(task->ctx, &task->value);",
+                        "        task->done = true;",
+                        "        free(task->ctx);",
+                        "        task->ctx = NULL;",
+                        "    }",
+                        "    return task->value;",
+                        "}",
+                        f"static void _pl_task_{name}_join_void(void *raw) {{",
+                        f"    (void)_pl_task_{name}_join((_PlTask_{name} *)raw);",
+                        "}",
+                    ]
+                )
+            block.extend(
+                [
+                    f"static _PlTask_{name} *_pl_task_{name}_new(void *ctx, "
+                    f"void (*run)(void *, {storage} *)) {{",
+                    f"    _PlTask_{name} *task = (_PlTask_{name} *)malloc(sizeof(_PlTask_{name}));",
+                    f"    task->done = false; task->value = {zero}; task->ctx = ctx; task->run = run;",
+                    f"    _pl_pending_add((void *)task, _pl_task_{name}_join_void);",
+                    "    return task;",
+                    "}",
+                ]
+            )
+            blocks.append("\n".join(block))
+        for site in self.task_sites:
+            blocks.append(site)
+        return "\n\n".join(blocks)
+
     def _contains_yield(self, node: object) -> bool:
         if node is None:
             return False
@@ -806,7 +919,7 @@ class C99Lane(Lane):
                     if code and code != "0":
                         self.out.line(f"{code};")
                 else:
-                    tail = self.expr(fn.body.tail)
+                    tail = self.value(fn.body.tail, ret)
                     self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
         self.out.line("}")
         self.out.blank()
@@ -833,7 +946,7 @@ class C99Lane(Lane):
                     if code and code != "0":
                         self.out.line(f"{code};")
                 else:
-                    tail = self.expr(fn.body.tail)
+                    tail = self.value(fn.body.tail, ret)
                     self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
         self.out.line("}")
         self.out.blank()
@@ -1233,6 +1346,12 @@ class C99Lane(Lane):
                 expr,
             )
         if kind is irl.EAwait:
+            inner_ty = expr.expr.ty if expr.expr is not None else None
+            if inner_ty is not None and inner_ty.kind == "task" and inner_ty.args:
+                payload = inner_ty.args[0]
+                suffix = self.payload_name(payload)
+                self.tasks[suffix] = payload
+                return f"_pl_task_{suffix}_join({self.expr(expr.expr)})"
             # In this lane's synchronous subset an await just evaluates the
             # inner future, which has already run to completion.
             return self.expr(expr.expr)
@@ -1374,7 +1493,20 @@ class C99Lane(Lane):
         if name == "block_on":
             if len(expr.args) != 1:
                 raise self.fail("`block_on` takes one future", expr)
-            return self.expr(expr.args[0])
+            self.uses_drain = True
+            ty = expr.ty if (expr.ty is not None and expr.ty.is_known) else None
+            if ty is None:
+                ty = expr.args[0].ty
+            if ty is None or not ty.is_known:
+                raise self.fail("`block_on` result type was not settled", expr)
+            inner = self.expr(expr.args[0])
+            if ty.kind == "unit":
+                return f"({{ {inner}; _pl_drain(); }})"
+            temp = self.temp("b")
+            return (
+                f"({{ {self.c_type(ty, 'block_on value')} {temp} = {inner}; "
+                f"_pl_drain(); {temp}; }})"
+            )
         if name == "sleep_ms":
             if len(expr.args) != 1:
                 raise self.fail("`sleep_ms` takes one duration", expr)
@@ -1388,15 +1520,72 @@ class C99Lane(Lane):
             name_suffix = self.payload_name(payload)
             return f"_pl_res_{name_suffix}_ok({self.expr(expr.args[1])})"
         if name == "spawn":
-            raise self.fail(
-                "`spawn` needs a coroutine runtime, which this lane does not model",
-                expr,
-            )
+            return self.spawn_handle(expr)
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         # The argument types were settled by the shared pass, so a bare `None`
         # knows which Option it belongs to at the call site.
         args = ", ".join(self.value(arg, arg.ty) for arg in expr.args)
         return f"{callee}({args})"
+
+    def spawn_handle(self, expr: irl.ECall) -> str:
+        """A lazy task handle. The child runs on its first await or drain."""
+        self.uses_drain = True
+        if len(expr.args) != 1:
+            raise self.fail("`spawn` takes one future", expr)
+        future = expr.args[0]
+        if not isinstance(future, irl.ECall):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        callee = future.callee
+        if not isinstance(callee, irl.EVar):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        func = "pl_main" if callee.name == "main" else callee.name
+        result_ty = expr.ty
+        if result_ty is None or result_ty.kind != "task" or not result_ty.args:
+            raise self.fail("`spawn` result type was not settled", expr)
+        payload = result_ty.args[0]
+        if payload.kind == "unknown":
+            raise self.fail("no settled type for a task result", expr)
+        suffix = self.payload_name(payload)
+        self.tasks[suffix] = payload
+        storage = self.task_storage(payload)
+        self.task_seq += 1
+        seq = self.task_seq
+        fields: list[tuple[str, str, str]] = []
+        for index, arg in enumerate(future.args):
+            arg_ty = arg.ty or Ty("unknown")
+            fields.append(
+                (f"_{index}", self.task_storage(arg_ty), self.value(arg, arg_ty))
+            )
+        if fields:
+            ctx_def = (
+                f"typedef struct {{ "
+                + " ".join(f"{storage_name} {field};" for field, storage_name, _ in fields)
+                + f" }} _PlTaskCtx_{seq};"
+            )
+        else:
+            ctx_def = f"typedef struct {{ char _unit; }} _PlTaskCtx_{seq};"
+        call_args = ", ".join(f"ctx->_{index}" for index in range(len(future.args)))
+        if payload.kind == "unit":
+            body = f"    (void){func}({call_args});\n    *out = 0;"
+        else:
+            body = f"    *out = {func}({call_args});"
+        runner_def = (
+            f"static void _PlTaskRun_{seq}(void *raw, {storage} *out) {{\n"
+            f"    _PlTaskCtx_{seq} *ctx = (_PlTaskCtx_{seq} *)raw;\n"
+            f"{body}\n"
+            "}"
+        )
+        self.task_sites.append(ctx_def + "\n" + runner_def)
+        lines = [
+            f"_PlTaskCtx_{seq} *_pl_ctx = (_PlTaskCtx_{seq} *)malloc(sizeof(_PlTaskCtx_{seq}));"
+        ]
+        for field, _, code in fields:
+            lines.append(f"_pl_ctx->{field} = {code};")
+        lines.append(
+            f"_PlTask_{suffix} *_pl_task = _pl_task_{suffix}_new((void *)_pl_ctx, _PlTaskRun_{seq});"
+        )
+        lines.append("_pl_task;")
+        return "({ " + " ".join(lines) + " })"
 
     def expr_method(self, expr: irl.EMethod) -> str:
         recv = self.wrap(expr.receiver)
@@ -2472,4 +2661,9 @@ class C99Lane(Lane):
             return self.printf(expr.args, newline=True)
         if name == "print":
             return self.printf(expr.args, newline=False)
+        if name in {"select", "join"}:
+            raise self.fail(
+                f"`{name}!` needs a coroutine runtime, which this lane does not model",
+                expr,
+            )
         raise self.fail(f"the `{expr.path}` macro has no C form", expr)

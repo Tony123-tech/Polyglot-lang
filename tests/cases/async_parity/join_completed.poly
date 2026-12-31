@@ -1,0 +1,11 @@
+async fn work() -> i64 { 5 }
+
+async fn main_async() -> i64 {
+    let h = spawn(work());
+    sleep_ms(5).await;
+    let a = h.await;
+    let b = h.await;
+    a + b
+}
+
+fn main() { print(block_on(main_async())); }

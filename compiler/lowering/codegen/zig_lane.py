@@ -53,6 +53,50 @@ fn _pl_sleep_ms(ms: i64) void {
 
 """
 
+_TASK_HELPER = """fn _PlTask(comptime T: type) type {
+    return struct {
+        value: T = undefined,
+        done: bool = false,
+        ctx: *anyopaque,
+        run: *const fn (*anyopaque, *T) void,
+        fn join(task: *@This()) T {
+            if (!task.done) {
+                task.run(task.ctx, &task.value);
+                task.done = true;
+                task.ctx = undefined;
+            }
+            return task.value;
+        }
+    };
+}
+
+fn _pl_task_join(comptime T: type, task: *_PlTask(T)) T {
+    return task.join();
+}
+
+const _PlPendingTask = struct {
+    task: *anyopaque,
+    join: *const fn (*anyopaque) void,
+};
+var _pl_pending_tasks: [256]_PlPendingTask = undefined;
+var _pl_pending_count: usize = 0;
+
+fn _pl_pending_add(task: *anyopaque, join: *const fn (*anyopaque) void) void {
+    if (_pl_pending_count >= _pl_pending_tasks.len) return;
+    _pl_pending_tasks[_pl_pending_count] = .{ .task = task, .join = join };
+    _pl_pending_count += 1;
+}
+
+fn _pl_drain() void {
+    var index: usize = 0;
+    while (index < _pl_pending_count) : (index += 1) {
+        _pl_pending_tasks[index].join(_pl_pending_tasks[index].task);
+    }
+    _pl_pending_count = 0;
+}
+
+"""
+
 _PRELUDE = """const std = @import("std");
 
 // `write(2)` by hand, not `std.c.write`: the libc declaration is the same
@@ -346,6 +390,9 @@ class ZigLane(Lane):
         self.ret_ty: Ty | None = None
         self.temps = 0
         self.uses_sleep_ms = False
+        self.uses_tasks = False
+        self.task_defs: list[str] = []
+        self.task_seq = 0
 
     # -- small utilities -------------------------------------------------
 
@@ -395,6 +442,15 @@ class ZigLane(Lane):
             if len(ty.args) != 2:
                 raise self.fail("a Result without a value/error pair")
             return f"_Res({self.c_type(ty.args[0], 'Result value')})"
+        if ty.kind == "task":
+            if not ty.args:
+                raise self.fail("a task with no result type")
+            payload = ty.args[0]
+            if payload.kind == "unknown":
+                raise self.fail("no settled type for a task result")
+            if payload.kind == "unit":
+                return "*_PlTask(i64)"
+            return f"*_PlTask({self.c_type(payload, 'task result')})"
         raise self.fail(f"{ty.text} has no Zig spelling in this lane")
 
     def variant_of(self, ty: Ty | None) -> tuple[str, int, str] | None:
@@ -430,6 +486,9 @@ class ZigLane(Lane):
         self.ret_ty = None
         self.temps = 0
         self.uses_sleep_ms = False
+        self.uses_tasks = False
+        self.task_defs = []
+        self.task_seq = 0
 
         for item in items:
             if isinstance(item, irl.IStruct):
@@ -492,6 +551,11 @@ class ZigLane(Lane):
         ]
         if self.uses_sleep_ms:
             parts.append(_SLEEP_HELPER)
+        if self.uses_tasks:
+            parts.append(_TASK_HELPER)
+        if self.task_defs:
+            parts.append("\n".join(self.task_defs))
+            parts.append("")
         declarations = self.declarations()
         if declarations:
             parts.append(declarations)
@@ -965,6 +1029,13 @@ class ZigLane(Lane):
                 expr,
             )
         if kind is irl.EAwait:
+            inner_ty = expr.expr.ty if expr.expr is not None else None
+            if inner_ty is not None and inner_ty.kind == "task" and inner_ty.args:
+                payload = inner_ty.args[0]
+                inner = self.expr(expr.expr)
+                if payload.kind == "unit":
+                    return f"blk: {{ _ = _pl_task_join(i64, {inner}); }}"
+                return f"_pl_task_join({self.c_type(payload, 'task result')}, {inner})"
             # In this lane's synchronous subset an await just evaluates the
             # inner future, which has already run to completion.
             return self.expr(expr.expr)
@@ -1089,7 +1160,21 @@ class ZigLane(Lane):
         if name == "block_on":
             if len(expr.args) != 1:
                 raise self.fail("`block_on` takes one future", expr)
-            return self.expr(expr.args[0])
+            self.uses_tasks = True
+            ty = expr.ty if (expr.ty is not None and expr.ty.is_known) else None
+            if ty is None:
+                ty = expr.args[0].ty
+            if ty is None or not ty.is_known:
+                raise self.fail("`block_on` result type was not settled", expr)
+            inner = self.expr(expr.args[0])
+            if ty.kind == "unit":
+                return f"blk: {{ {inner}; _pl_drain(); }}"
+            label = self.temp("blk")
+            temp = self.temp("b")
+            return (
+                f"{label}: {{ const {temp}: {self.c_type(ty, 'block_on value')} = {inner}; "
+                f"_pl_drain(); break :{label} {temp}; }}"
+            )
         if name == "sleep_ms":
             if len(expr.args) != 1:
                 raise self.fail("`sleep_ms` takes one duration", expr)
@@ -1106,13 +1191,86 @@ class ZigLane(Lane):
                 f"{self.expr(expr.args[1])})"
             )
         if name == "spawn":
-            raise self.fail(
-                "`spawn` needs a coroutine runtime, which this lane does not model",
-                expr,
-            )
+            return self.spawn_handle(expr)
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         args = ", ".join(self.expr(arg) for arg in expr.args)
         return f"{callee}({args})"
+
+    def spawn_handle(self, expr: irl.ECall) -> str:
+        """A lazy task handle. The child runs on its first await or drain."""
+        self.uses_tasks = True
+        if len(expr.args) != 1:
+            raise self.fail("`spawn` takes one future", expr)
+        future = expr.args[0]
+        if not isinstance(future, irl.ECall):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        callee = future.callee
+        if not isinstance(callee, irl.EVar):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        func = "pl_main" if callee.name == "main" else callee.name
+        result_ty = expr.ty
+        if result_ty is None or result_ty.kind != "task" or not result_ty.args:
+            raise self.fail("`spawn` result type was not settled", expr)
+        payload = result_ty.args[0]
+        if payload.kind == "unknown":
+            raise self.fail("no settled type for a task result", expr)
+        if payload.kind == "unit":
+            storage = "i64"
+        else:
+            storage = self.c_type(payload, "task result")
+        self.task_seq += 1
+        seq = self.task_seq
+        fields: list[str] = []
+        assigns: list[str] = []
+        for index, arg in enumerate(future.args):
+            arg_ty = arg.ty or Ty("unknown")
+            arg_storage = self.c_type(arg_ty, f"spawn argument {index}")
+            fields.append(f"_{index}: {arg_storage},")
+            assigns.append(f"ctx._{index} = {self.value(arg, arg_ty)};")
+        if fields:
+            ctx_decl = (
+                f"const _PlCtx_{seq} = struct {{ " + " ".join(fields) + " };"
+            )
+        else:
+            ctx_decl = f"const _PlCtx_{seq} = struct {{ _unit: u8 }};"
+        call_args = ", ".join(
+            f"ctx._{index}" for index in range(len(future.args))
+        )
+        if payload.kind == "unit":
+            run_body = f"    {func}({call_args});\n    out.* = 0;"
+        else:
+            run_body = f"    out.* = {func}({call_args});"
+        runner = (
+            f"fn _PlTaskRun_{seq}(raw: *anyopaque, out: *{storage}) void {{\n"
+            f"    const ctx: *_PlCtx_{seq} = @ptrCast(@alignCast(raw));\n"
+            f"{run_body}\n"
+            "    std.heap.page_allocator.destroy(ctx);\n"
+            "}"
+        )
+        task_type = f"_PlTask({storage})"
+        joiner = (
+            f"fn _PlTaskJoin_{seq}(raw: *anyopaque) void {{\n"
+            f"    const task: *{task_type} = @ptrCast(@alignCast(raw));\n"
+            "    _ = task.join();\n"
+            "}"
+        )
+        self.task_defs.append(ctx_decl + "\n" + runner + "\n" + joiner)
+        label = self.temp("blk")
+        lines = [
+            f"{label}: {{",
+            f"    const ctx = std.heap.page_allocator.create(_PlCtx_{seq}) catch unreachable;",
+        ]
+        lines.extend(f"    {assign}" for assign in assigns)
+        lines.extend(
+            [
+                f"    const task = std.heap.page_allocator.create({task_type}) catch unreachable;",
+                f"    task.* = .{{ .done = false, .ctx = @ptrCast(ctx), .run = _PlTaskRun_{seq} }};",
+                f"    _pl_pending_add(@ptrCast(task), _PlTaskJoin_{seq});",
+                f"    break :{label} task;",
+                "}",
+            ]
+        )
+        return " ".join(lines)
 
     def expr_method(self, expr: irl.EMethod) -> str:
         recv = self.wrap(expr.receiver)

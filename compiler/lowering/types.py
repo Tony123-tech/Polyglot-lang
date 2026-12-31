@@ -88,6 +88,8 @@ class Ty:
             return f"Option<{self.args[0].text}>"
         if self.kind == "result":
             return f"Result<{self.args[0].text}, {self.args[1].text}>"
+        if self.kind == "task":
+            return f"Task<{self.args[0].text}>" if self.args else "Task"
         if self.kind == "vec":
             return f"Vec<{self.args[0].text}>"
         if self.kind == "arr":
@@ -494,6 +496,8 @@ def annotate(module: object) -> None:
                 future_ty = infer(expr.args[1], env)  # type: ignore[attr-defined]
                 inner = future_ty.args[0] if (future_ty.kind in {"result", "opt"} and future_ty.args) else future_ty
                 return result(inner, STR)
+            if name == "spawn" and len(expr.args) == 1:  # type: ignore[attr-defined]
+                return Ty("task", (infer(expr.args[0], env),))  # type: ignore[attr-defined]
             if name in {"int", "float"} and len(expr.args) == 1:  # type: ignore[attr-defined]
                 # A conversion answers a number of its own kind: without this the
                 # lanes saw an unknown type and printed it with the integer
@@ -642,7 +646,10 @@ def annotate(module: object) -> None:
                 infer(arg, env)
             return UNIT
         if kind is irl.EAwait:
-            return infer(expr.expr, env)  # type: ignore[attr-defined]
+            inner = infer(expr.expr, env)  # type: ignore[attr-defined]
+            if inner.kind == "task" and inner.args:
+                return inner.args[0]
+            return inner
         if kind is irl.ETryOp:
             inner = infer(expr.expr, env)  # type: ignore[attr-defined]
             if inner.kind in {"result", "opt"} and inner.args:
