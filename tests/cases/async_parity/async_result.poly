@@ -1,0 +1,13 @@
+async fn half(n: i64) -> Result<i64, String> {
+    if n > 0 { Ok(n / 2) } else { Err("negative") }
+}
+
+async fn chain() -> Result<i64, String> {
+    let a = half(8).await?;
+    let b = half(a).await?;
+    Ok(b + 1)
+}
+
+fn main() {
+    print(block_on(chain()));
+}

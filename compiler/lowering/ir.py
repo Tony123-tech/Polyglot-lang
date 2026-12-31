@@ -571,6 +571,7 @@ class IFn(Item):
     attrs: list[str] = field(default_factory=list)
     public: bool = False
     is_const: bool = False
+    is_async: bool = False
     abi: str | None = None
 
 

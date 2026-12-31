@@ -1,0 +1,19 @@
+async fn quick() -> i64 {
+    sleep_ms(5).await;
+    1
+}
+
+async fn slow() -> i64 {
+    sleep_ms(60).await;
+    print("slow-end");
+    2
+}
+
+async fn main_async() -> i64 {
+    let r = select! { q = quick() => q, s = slow() => s };
+    r
+}
+
+fn main() {
+    print(block_on(main_async()));
+}

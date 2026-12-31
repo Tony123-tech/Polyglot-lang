@@ -144,6 +144,42 @@ static char *_pl_str_concat(const char *left, const char *right) {
 
 """
 
+_DEBUG_STR_HELPER = r"""/* Debug print for a str: quoted and escaped, matching Rust's `{:?}`. */
+static char _pl_debug_str_bufs[8][1024];
+static int _pl_debug_str_next = 0;
+static const char *_pl_debug_str(const char *s) {
+    char *buf = _pl_debug_str_bufs[_pl_debug_str_next++ & 7];
+    size_t pos = 0;
+    buf[pos++] = '"';
+    if (s != NULL) {
+        for (const char *p = s; *p != '\0' && pos + 4 < 1024; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '\\' || c == '"') {
+                buf[pos++] = '\\';
+                buf[pos++] = (char)c;
+            } else if (c == '\n') {
+                buf[pos++] = '\\';
+                buf[pos++] = 'n';
+            } else if (c == '\t') {
+                buf[pos++] = '\\';
+                buf[pos++] = 't';
+            } else if (c == '\r') {
+                buf[pos++] = '\\';
+                buf[pos++] = 'r';
+            } else if (c < 0x20 || c == 0x7f) {
+                pos += (size_t)snprintf(buf + pos, 1024 - pos, "\\x%02x", c);
+            } else {
+                buf[pos++] = (char)c;
+            }
+        }
+    }
+    buf[pos++] = '"';
+    buf[pos] = '\0';
+    return buf;
+}
+
+"""
+
 
 _F64_HELPER = """/* `{}` on an f64 prints the way the reference does: the shortest decimal that
    still round-trips, written in fixed notation unless the decimal exponent is
@@ -272,6 +308,7 @@ class C99Lane(Lane):
         self.uses_cast_check = False
         self.uses_string_conversion = False
         self.uses_string_concat = False
+        self.uses_debug_str = False
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
@@ -415,6 +452,7 @@ class C99Lane(Lane):
         self.uses_cast_check = False
         self.uses_string_conversion = False
         self.uses_string_concat = False
+        self.uses_debug_str = False
         self.temps = 0
         # Flatten `mod` blocks so their items share the same namespace.
         items: list = []
@@ -521,6 +559,7 @@ class C99Lane(Lane):
         parts.append(_CAST_HELPER if self.uses_cast_check else "")
         parts.append(_CONVERSION_HELPER if self.uses_string_conversion else "")
         parts.append(_CONCAT_HELPER if self.uses_string_concat else "")
+        parts.append(_DEBUG_STR_HELPER if self.uses_debug_str else "")
         if self.protos:
             parts.append("")
             parts.extend(f"{proto};" for proto in self.protos)
@@ -716,6 +755,11 @@ class C99Lane(Lane):
                 self.cnames[pattern.name] = pattern.name
 
     def function(self, fn: irl.IFn) -> None:
+        if getattr(fn, "is_async", False):
+            raise self.fail(
+                "async functions need a coroutine runtime, which this lane does not model",
+                fn,
+            )
         if fn.body is None:
             raise self.fail("a bodyless declaration is a foreign import", fn)
         name = "pl_main" if fn.name == "main" else fn.name
@@ -1162,6 +1206,11 @@ class C99Lane(Lane):
         if kind in (irl.EYield, irl.EYieldFrom):
             raise self.fail(
                 "a generator needs a suspended frame, which this lane does not model",
+                expr,
+            )
+        if kind is irl.EAwait:
+            raise self.fail(
+                "async await needs a coroutine runtime, which this lane does not model",
                 expr,
             )
         raise self.fail("this expression has no C form in this lane", expr)
@@ -2107,6 +2156,8 @@ class C99Lane(Lane):
         # fill + align
         if len(s) >= 2 and s[1] in "<>^":
             fill = s[0]
+            if fill != " ":
+                return None
             align = s[1]
             s = s[2:]
         elif len(s) >= 1 and s[0] in "<>^":
@@ -2188,7 +2239,7 @@ class C99Lane(Lane):
             return base
         # `?` is handled by the caller before reaching here; reject unknown.
         if spec == "?":
-            if ty_kind in {"i64", "f64", "bool", "char"}:
+            if ty_kind in {"i64", "f64", "bool", "char", "str"}:
                 return base
             raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
 
@@ -2196,13 +2247,26 @@ class C99Lane(Lane):
         if parsed is None:
             raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
 
-        # Float/bool/char specs beyond the empty one are left for P2.
-        if ty_kind in {"f64", "bool", "char"}:
-            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
-
         if ty_kind == "str":
-            # Only width + right-align supported for strings.
-            if parsed["align"] in {"<", "^"}:
+            if parsed["align"] == "^":
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "s"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] or parsed["sign"] or parsed["zero"]:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            align_flag = "-" if parsed["align"] == "<" else ""
+            width = parsed["width"]
+            prec = parsed["precision"]
+            if prec is not None:
+                if width:
+                    return f"%{align_flag}{width}.{prec}s"
+                return f"%.{prec}s"
+            if width:
+                return f"%{align_flag}{width}s"
+            return "%s"
+
+        if ty_kind == "bool":
+            if parsed["align"] == "^":
                 raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
             if parsed["type"] not in {"", "s"}:
                 raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
@@ -2210,13 +2274,60 @@ class C99Lane(Lane):
                 raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
             if parsed["hash"] or parsed["sign"] or parsed["zero"]:
                 raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            align_flag = "-" if parsed["align"] == "<" else ""
             width = parsed["width"]
             if width:
-                return f"%{width}s"
+                return f"%{align_flag}{width}s"
             return "%s"
 
+        if ty_kind == "char":
+            if parsed["align"] == "^":
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "c"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["precision"] is not None:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] or parsed["sign"] or parsed["zero"]:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            align_flag = "-" if parsed["align"] == "<" else ""
+            width = parsed["width"]
+            if width:
+                return f"%{align_flag}{width}c"
+            return "%c"
+
+        if ty_kind == "f64":
+            if parsed["align"] == "^":
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "f", "e", "E", "g", "G"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] and parsed["type"] not in {"e", "E", "g", "G", "a", "A"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            # Width/align only: keep the shortest round-trip printer.
+            if (
+                parsed["precision"] is None
+                and parsed["type"] == ""
+                and not parsed["sign"]
+                and not parsed["hash"]
+                and not parsed["zero"]
+            ):
+                align_flag = "-" if parsed["align"] == "<" else ""
+                width = parsed["width"]
+                if width:
+                    return f"%{align_flag}{width}s"
+                return "%s"
+            # sign/zero/hash require a numeric format; fall through.
+            align_flag = "-" if parsed["align"] == "<" else ""
+            sign_flag = "+" if parsed["sign"] == "+" else (" " if parsed["sign"] == " " else "")
+            hash_flag = "#" if parsed["hash"] else ""
+            zero = "0" if parsed["zero"] else ""
+            width = parsed["width"]
+            prec = parsed["precision"]
+            prec_str = f".{prec}" if prec is not None else ""
+            letter = parsed["type"] if parsed["type"] else "f"
+            return f"%{align_flag}{sign_flag}{hash_flag}{zero}{width}{prec_str}{letter}"
+
         # i64
-        if parsed["align"] in {"<", "^"}:
+        if parsed["align"] == "^":
             raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
         if parsed["precision"] is not None:
             raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
@@ -2235,6 +2346,8 @@ class C99Lane(Lane):
         if parsed["type"] == "b":
             raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
         flags = ""
+        if parsed["align"] == "<":
+            flags += "-"
         if parsed["hash"]:
             flags += "#"
         if parsed["sign"] == "+":
@@ -2281,7 +2394,8 @@ class C99Lane(Lane):
                 body += conv + escaped[index + 1]
             body += tail
             values = [
-                self.printf_value(arg, conv) for arg, conv in zip(args[1:], conversions)
+                self.printf_value(arg, conv, spec)
+                for arg, conv, spec in zip(args[1:], conversions, specs)
             ]
             template = c_string(body)
         else:
@@ -2294,13 +2408,16 @@ class C99Lane(Lane):
         call = f"printf({template}" + (f", {', '.join(values)}" if values else "") + ")"
         return call
 
-    def printf_value(self, arg: irl.Expr, conversion: str) -> str:
+    def printf_value(self, arg: irl.Expr, conversion: str, spec: str = "") -> str:
         """The argument for one conversion; floats go through `_pl_f64`."""
         inner = self.expr(arg)
-        if conversion == "%s" and arg.ty is not None and arg.ty.kind == "f64":
+        if arg.ty is not None and arg.ty.kind == "f64" and conversion.endswith("s"):
             return f"_pl_f64((double)({inner}))"
-        if conversion == "%s" and arg.ty is not None and arg.ty.kind == "bool":
+        if arg.ty is not None and arg.ty.kind == "bool" and conversion.endswith("s"):
             return f'(({inner}) ? "true" : "false")'
+        if arg.ty is not None and arg.ty.kind == "str" and spec == "?":
+            self.uses_debug_str = True
+            return f"_pl_debug_str({inner})"
         return inner
 
     def expr_macro(self, expr: irl.EMacro) -> str:

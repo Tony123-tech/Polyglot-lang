@@ -576,6 +576,110 @@ def _pl_send(gen, value):
         return _pl_NONE
 
 
+import asyncio as _pl_asyncio
+import inspect as _pl_inspect
+
+
+def _pl_block_on(value):
+    """Drive a coroutine to completion on a private event loop."""
+    if not _pl_inspect.iscoroutine(value):
+        return value
+    try:
+        _pl_asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError(
+            "`block_on` cannot run inside an event loop; await the value instead"
+        )
+    loop = _pl_asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(value)
+    finally:
+        loop.close()
+
+
+async def sleep_ms(ms: int):
+    """A language-level timer: `sleep_ms(ms)` is a future."""
+    await _pl_asyncio.sleep(max(0, ms) / 1000.0)
+
+
+def spawn(future):
+    """Put a future on the current loop and hand back its handle."""
+    try:
+        loop = _pl_asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is None:
+        if _pl_inspect.iscoroutine(future):
+            future.close()
+        raise RuntimeError(
+            "`spawn` needs an event loop: call it inside `block_on` or `join!`"
+        ) from None
+    if _pl_inspect.iscoroutine(future):
+        return _pl_asyncio.ensure_future(future, loop=loop)
+    if _pl_inspect.isawaitable(future):
+        return _pl_asyncio.ensure_future(future, loop=loop)
+    raise RuntimeError("`spawn` needs a future, not a settled value")
+
+
+async def timeout(ms, future):
+    """`timeout(ms, future)` bounds how long a frame waits for a future."""
+    if not _pl_inspect.isawaitable(future):
+        raise RuntimeError("`timeout` needs a future, not a settled value")
+    budget = max(0, ms) / 1000.0
+    try:
+        value = await _pl_asyncio.wait_for(future, budget)
+    except _pl_asyncio.TimeoutError:
+        return _pl_err(f"timed out after {max(0, ms)} ms")
+    return _pl_ok(value)
+
+
+async def yield_now():
+    """Give the event loop a chance to resume another frame."""
+    await _pl_asyncio.sleep(0)
+
+
+async def _pl_select(arms):
+    """Wait for the first of several futures and run its handler."""
+    tasks = [_pl_asyncio.ensure_future(pair[0]) for pair in arms]
+    done, _pending = await _pl_asyncio.wait(tasks, return_when=_pl_asyncio.FIRST_COMPLETED)
+    winner = next(index for index, task in enumerate(tasks) if task in done)
+    for index, task in enumerate(tasks):
+        if index != winner:
+            task.cancel()
+    return arms[winner][1](tasks[winner].result())
+
+
+block_on = _pl_block_on
+
+
+def _pl_join(*values):
+    """Run every future to completion on one loop and return their results."""
+    coros = [v for v in values if _pl_inspect.iscoroutine(v)]
+    if not coros:
+        return list(values)
+    if len(coros) != len(values):
+        for extra in coros:
+            extra.close()
+        raise RuntimeError("`join!` needs a future in every position")
+    try:
+        _pl_asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("`join!` cannot run inside an event loop")
+
+    async def gather_all():
+        return list(await _pl_asyncio.gather(*values))
+
+    loop = _pl_asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(gather_all())
+    finally:
+        loop.close()
+
+
 '''
 
 
@@ -868,11 +972,12 @@ class PythonLane(Lane):
         self.shadow_slot_stack = []
         name = fn.name
         params = [param.name for param in fn.params]
+        keyword = "async def" if getattr(fn, "is_async", False) else "def"
         if owner is not None and not in_class:
             name = f"_pl_m_{owner}_{fn.name}"
-            self.out.line(f"def {name}({', '.join(params)}):")
+            self.out.line(f"{keyword} {name}({', '.join(params)}):")
         else:
-            self.out.line(f"def {name}({', '.join(params)}):")
+            self.out.line(f"{keyword} {name}({', '.join(params)}):")
         self.suspends = False
         with self.out.indent():
             self.out.line("try:")
@@ -1557,7 +1662,7 @@ class PythonLane(Lane):
             self.out.line(f"raise _pl_Raised({self.expr(expr.value)})")
             return tmp
         if kind is irl.EAwait:
-            return self.expr(expr.expr)
+            return f"await {self.expr(expr.expr)}"
         if kind is irl.EClosure:
             return self.expr_closure(expr)
         if kind is irl.EPath:
@@ -2339,6 +2444,11 @@ class PythonLane(Lane):
         if name == "stringify":
             text = expr.raw or ""
             return py_string(text)
+        if name == "join":
+            rendered = ", ".join(self.expr(arg) for arg in expr.args)
+            return f"_pl_join({rendered})"
+        if name == "select":
+            raise self.refuse(expr, "`select!` is not yet lowered by this lane")
         raise self.refuse(expr, f"the `{expr.path}` macro has no lowering")
 
     def try_is_option(self, expr: irl.ETryOp) -> bool:

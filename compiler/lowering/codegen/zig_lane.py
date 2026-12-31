@@ -540,6 +540,11 @@ class ZigLane(Lane):
     # -- functions -------------------------------------------------------
 
     def function(self, fn: irl.IFn) -> None:
+        if getattr(fn, "is_async", False):
+            raise self.fail(
+                "async functions need a coroutine runtime, which this lane does not model",
+                fn,
+            )
         if fn.body is None:
             raise self.fail("a bodyless declaration is a foreign import", fn)
         name = "pl_main" if fn.name == "main" else fn.name
@@ -933,6 +938,11 @@ class ZigLane(Lane):
                 "a generator needs a suspended frame, which this lane does not model",
                 expr,
             )
+        if kind is irl.EAwait:
+            raise self.fail(
+                "async await needs a coroutine runtime, which this lane does not model",
+                expr,
+            )
         raise self.fail("this expression has no Zig form in this lane", expr)
 
     def string_literal(self, text: str) -> str:
@@ -1085,7 +1095,7 @@ class ZigLane(Lane):
                 return f"@as(i64, @intCast({recv}.len))"
             if name == "to_upper":
                 return f"_pl_upper({recv})"
-            if name in {"trim", "clone", "to_owned"}:
+            if name in {"trim", "clone", "to_owned", "to_string"}:
                 return recv
             if name == "contains":
                 return f"(std.mem.indexOf(u8, {recv}, {args[0]}) != null)"
@@ -1585,6 +1595,14 @@ class ZigLane(Lane):
         if args and isinstance(args[0], irl.EStr):
             pieces, specs = split_format_fields(args[0].value)
             conversions = [self.format_for(arg.ty) for arg in args[1:]]
+            # `{:?}` on a str prints it quoted (debug form).
+            for i, (spec, arg) in enumerate(zip(specs, args[1:])):
+                if (
+                    spec == "?"
+                    and arg.ty is not None
+                    and arg.ty.kind == "str"
+                ):
+                    conversions[i] = '"' + conversions[i] + '"'
             if len(conversions) != len(specs):
                 raise self.fail(
                     "a format string whose placeholder count does not match its arguments"
@@ -1593,11 +1611,11 @@ class ZigLane(Lane):
                 if spec == "":
                     continue
                 # `{:?}` on a scalar prints the value, exactly like `{}`; on a
-                # string or a struct it adds structure this lane does not emit.
+                # string it prints the value quoted (debug form).
                 if (
                     spec == "?"
                     and arg.ty is not None
-                    and arg.ty.kind in {"i64", "f64", "bool", "char"}
+                    and arg.ty.kind in {"i64", "f64", "bool", "char", "str"}
                 ):
                     continue
                 raise self.fail(f"the format spec `{{:{spec}}}` has no Zig form")

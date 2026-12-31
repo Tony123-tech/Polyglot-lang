@@ -523,6 +523,7 @@ def _fn(node: ast.FnDecl) -> irl.IFn:
         attrs=[getattr(attr, "name", "") for attr in node.attributes],
         public=node.is_pub,
         is_const=node.is_const,
+        is_async=node.is_async,
         abi=node.abi,
         loc=_loc(node),
     )

@@ -1,0 +1,18 @@
+async fn ping() -> i64 {
+    print("p-start");
+    sleep_ms(20).await;
+    print("p-end");
+    1
+}
+
+async fn main_async() -> i64 {
+    let h = spawn(ping());
+    print("m-start");
+    let v = h.await;
+    print("m-end");
+    v
+}
+
+fn main() {
+    print(block_on(main_async()));
+}

@@ -1,0 +1,11 @@
+async fn work() -> i64 { 7 }
+
+async fn caller() -> i64 {
+    let a = work().await;
+    let b = work().await;
+    a + b
+}
+
+fn main() {
+    print(block_on(caller()));
+}

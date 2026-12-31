@@ -1559,7 +1559,12 @@ class _ExpressionInferrer:
                 return _resolve_type(expected, self.substitution)
             inner = self._infer(expr.value, env)
             return ast.TypeName(expr.line, expr.col, "Result", [inner] if inner else [])
-        if isinstance(expr, (ast.Try, ast.Await)):
+        if isinstance(expr, ast.Await):
+            # `await` yields the async function's result type unchanged; it does
+            # not unwrap an `Option`/`Result` carrier (that is `?`'s job).
+            inner = self._infer(expr.expr, env)
+            return inner
+        if isinstance(expr, ast.Try):
             inner = self._infer(expr.expr, env)
             # `?` unwraps the carrier: `Option<T>`/`Result<T, E>` both yield T.
             if (
@@ -1568,7 +1573,7 @@ class _ExpressionInferrer:
                 and inner.args
             ):
                 return inner.args[0]
-            if isinstance(expr, ast.Try) and inner is not None:
+            if inner is not None:
                 self._report(
                     "E014",
                     "`?` needs `Option<T>` or `Result<T, E>`, found "
