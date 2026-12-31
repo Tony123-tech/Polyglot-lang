@@ -5207,6 +5207,14 @@ class CCodeGen:
                 segments = arm.pattern.path.split("::")
                 if len(segments) == 2:
                     covered.add(segments[1])
+            elif isinstance(arm.pattern, A.PatTuple):
+                raise C99UnsupportedError(
+                    "tuple `match` patterns are not supported on the C99 lane", node.line
+                )
+            elif isinstance(arm.pattern, A.PatSlice):
+                raise C99UnsupportedError(
+                    "slice `match` patterns are not supported on the C99 lane", node.line
+                )
             elif isinstance(arm.pattern, A.PatIdent):
                 pattern_test = None
                 bindings = [
