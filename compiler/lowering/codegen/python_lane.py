@@ -1755,6 +1755,18 @@ class PythonLane(Lane):
             kind = "str"
         name = expr.method
         iterator = kind == "unknown" or "Iterator" in str(getattr(ty, "name", ""))
+        if isinstance(ty, Ty) and ty.is_numeric:
+            if name == "abs" and not args:
+                return f"abs({recv})"
+            if name in {"min", "max"} and len(args) == 1:
+                return f"{name}({recv}, {args[0]})"
+            if name == "clamp" and len(args) == 2:
+                return (
+                    f"({args[0]} if {recv} < {args[0]} else "
+                    f"({args[1]} if {recv} > {args[1]} else {recv}))"
+                )
+            if name == "round" and not args:
+                return f"_pl_math.floor({recv} + 0.5)"
         if iterator and name in {"resume", "send"}:
             if name == "resume":
                 return f"_pl_resume({recv})"
