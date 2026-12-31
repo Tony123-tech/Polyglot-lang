@@ -532,10 +532,12 @@ class CCodeGen:
 
     #: Element C type -> the ``pg_vec_<slug>`` struct instantiated for it.
     _vecs: dict[str, str] = field(default_factory=dict)
+    _collected: bool = False
     _structs: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     _packed_structs: set[str] = field(default_factory=set)
     #: Union declarations, kept in their own map because their fields overlap.
     _unions: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    _skipped_types: set[str] = field(default_factory=set)
     _foreign_names: set[str] = field(default_factory=set)
     #: Top-level enums, mapped to their variants in declaration order. A unit
     #: enum renders a plain C ``typedef enum``; an enum with a payload variant
@@ -626,43 +628,78 @@ class CCodeGen:
         self._vecs = {VEC_ELEM_C_TYPE: VEC_C_TYPE}
         self._collect_signatures()
         body_lines: list[str] = []
-        for fn in self._method_fns:
-            if self._fn_uses_i128(fn):
-                continue
-            if fn.name not in self._sigs:
-                continue
-            body_lines.extend(self._emit_fn(fn))
-            body_lines.append("")
-        for item in self.program.items:
-            if isinstance(item, A.FnDecl):
-                if item.body is None:
-                    # A foreign declaration contributes its prototype above and
-                    # nothing else: the symbol comes from the host at load time.
+        _first_emit_error: list[Exception] = []
+        _emitted_any = [False]
+        _skipped_count = [0]
+        changed = True
+        while changed:
+            changed = False
+            body_lines = []
+            _emitted_any_pass = [False]
+            for fn in self._method_fns:
+                if self._fn_uses_i128(fn):
                     continue
-                if self._fn_uses_i128(item):
+                if fn.name not in self._sigs:
                     continue
-                if item.name not in self._sigs:
+                if self._fn_uses_skipped_type(fn):
                     continue
-                body_lines.extend(self._emit_fn(item))
+                try:
+                    _emitted = self._emit_fn(fn)
+                except C99UnsupportedError as exc:
+                    if not _first_emit_error:
+                        _first_emit_error.append(exc)
+                    self._sigs.pop(fn.name, None)
+                    changed = True
+                    _skipped_count[0] += 1
+                    continue
+                body_lines.extend(_emitted)
                 body_lines.append("")
-            elif isinstance(
-                item,
-                (
-                    A.StructDecl,
-                    A.UnionDecl,
-                    A.ConstDecl,
-                    A.EnumDecl,
-                    A.TraitDecl,
-                    A.ImplBlock,
-                ),
-            ):
-                continue
-            else:
-                raise C99UnsupportedError(
-                    f"item {type(item).__name__} (only `fn`, `struct`, `const`, "
-                    "`enum`, `trait` and trait impls)",
-                    item.line,
-                )
+                _emitted_any_pass[0] = True
+            for item in self.program.items:
+                if isinstance(item, A.FnDecl):
+                    if item.body is None:
+                        continue
+                    if self._fn_uses_i128(item):
+                        continue
+                    if item.name not in self._sigs:
+                        continue
+                    if self._fn_uses_skipped_type(item):
+                        continue
+                    try:
+                        _emitted = self._emit_fn(item)
+                    except C99UnsupportedError as exc:
+                        if not _first_emit_error:
+                            _first_emit_error.append(exc)
+                        self._sigs.pop(item.name, None)
+                        changed = True
+                        _skipped_count[0] += 1
+                        continue
+                    body_lines.extend(_emitted)
+                    body_lines.append("")
+                    _emitted_any_pass[0] = True
+                elif isinstance(
+                    item,
+                    (
+                        A.StructDecl,
+                        A.UnionDecl,
+                        A.ConstDecl,
+                        A.EnumDecl,
+                        A.TraitDecl,
+                        A.ImplBlock,
+                        A.TypeAlias,
+                    ),
+                ):
+                    continue
+                else:
+                    raise C99UnsupportedError(
+                        f"item {type(item).__name__} (only `fn`, `struct`, `const`, "
+                        "`enum`, `trait` and trait impls)",
+                        item.line,
+                    )
+            if _emitted_any_pass[0]:
+                _emitted_any[0] = True
+        if _first_emit_error and (not _emitted_any[0] or _skipped_count[0] <= 1):
+            raise _first_emit_error[0]
         for spec in self._closure_helpers:
             body_lines.extend(self._emit_closure_helper(spec))
             body_lines.append("")
@@ -817,6 +854,8 @@ class CCodeGen:
             if trait is None or trait not in self._traits:
                 raise C99UnsupportedError("trait impl of an unknown trait", item.line)
             target = item.ty.name
+            if target in self._skipped_types:
+                continue
             if target not in self._structs:
                 raise C99UnsupportedError(
                     f"trait impl for unknown struct `{target}`", item.line
@@ -1096,17 +1135,25 @@ class CCodeGen:
                     )
 
     def _collect_signatures(self) -> None:
+        if self._collected:
+            return
         self._collect_traits()
         for item in self.program.items:
             if isinstance(item, A.StructDecl):
                 if item.generics:
                     raise C99UnsupportedError("generic struct", item.line)
-                self._structs[item.name] = [
-                    (fname, self._type_of(fty, item.line))
-                    for fname, fty, _pub in item.fields
-                ]
-                if any(self._is_array_type(ct) for _f, ct in self._structs[item.name]):
-                    raise C99UnsupportedError("array field in a struct", item.line)
+                try:
+                    fields = [
+                        (fname, self._type_of(fty, item.line))
+                        for fname, fty, _pub in item.fields
+                    ]
+                except C99UnsupportedError:
+                    self._skipped_types.add(item.name)
+                    continue
+                if any(self._is_array_type(ct) for _f, ct in fields):
+                    self._skipped_types.add(item.name)
+                    continue
+                self._structs[item.name] = fields
                 if any(
                     attr.name == "repr"
                     and "packed"
@@ -1116,15 +1163,19 @@ class CCodeGen:
                     self._packed_structs.add(item.name)
             elif isinstance(item, A.UnionDecl):
                 unions: list[tuple[str, str]] = []
-                for fname, fty, _pub in item.fields:
-                    ctype = self._type_of(fty, item.line)
-                    if ctype not in _UNION_FIELD_C_TYPES:
-                        raise C99UnsupportedError(
-                            f"union field `{fname}` of type `{_type_label(fty)}` "
-                            "(a union field must be an integer, float or bool)",
-                            item.line,
-                        )
-                    unions.append((fname, ctype))
+                try:
+                    for fname, fty, _pub in item.fields:
+                        ctype = self._type_of(fty, item.line)
+                        if ctype not in _UNION_FIELD_C_TYPES:
+                            raise C99UnsupportedError(
+                                f"union field `{fname}` of type `{_type_label(fty)}` "
+                                "(a union field must be an integer, float or bool)",
+                                item.line,
+                            )
+                        unions.append((fname, ctype))
+                except C99UnsupportedError:
+                    self._skipped_types.add(item.name)
+                    continue
                 self._unions[item.name] = unions
             elif isinstance(item, A.EnumDecl):
                 if item.generics:
@@ -1160,122 +1211,140 @@ class CCodeGen:
                 self._enums[item.name] = variants
         self._collect_impls()
         self._collect_consts()
+        _first_collect_error: list[Exception] = []
+        _collected_any = [False]
+        _collect_skipped = [0]
+        _collected_count = [0]
         for item in [*self.program.items, *self._method_fns]:
             if not isinstance(item, A.FnDecl):
                 continue
-            if item.generics:
-                raise C99UnsupportedError("generic function", item.line)
-            if item.is_async or item.is_unsafe:
-                raise C99UnsupportedError("async/unsafe function", item.line)
-            if self._fn_uses_i128(item):
-                continue
-            is_foreign = item.body is None
-            if is_foreign:
-                self._foreign_names.add(item.name)
-            if is_foreign and item.abi is None:
-                raise C99UnsupportedError("function without a body", item.line)
-            params: list[str] = []
-            ptr_params: list[int] = []
-            mut_ptr: list[int] = []
-            scalar_ref: list[int] = []
-            for index, param in enumerate(item.params):
-                if isinstance(param.ty, A.TypeRef):
-                    inner = self._type_of(param.ty.inner, item.line)
-                    if self._is_vec_type(inner):
-                        params.append(inner)
-                        if param.ty.mutable:
-                            mut_ptr.append(index)
+            try:
+                if item.generics:
+                    raise C99UnsupportedError("generic function", item.line)
+                if item.is_async or item.is_unsafe:
+                    raise C99UnsupportedError("async/unsafe function", item.line)
+                if self._fn_uses_i128(item):
+                    continue
+                if self._fn_uses_skipped_type(item):
+                    continue
+                is_foreign = item.body is None
+                if is_foreign:
+                    self._foreign_names.add(item.name)
+                if is_foreign and item.abi is None:
+                    raise C99UnsupportedError("function without a body", item.line)
+                params: list[str] = []
+                ptr_params: list[int] = []
+                mut_ptr: list[int] = []
+                scalar_ref: list[int] = []
+                for index, param in enumerate(item.params):
+                    if isinstance(param.ty, A.TypeRef):
+                        inner = self._type_of(param.ty.inner, item.line)
+                        if self._is_vec_type(inner):
+                            params.append(inner)
+                            if param.ty.mutable:
+                                mut_ptr.append(index)
+                            else:
+                                ptr_params.append(index)
+                        elif inner in SCALAR_C_TYPES.values():
+                            params.append(inner)
+                            scalar_ref.append(index)
+                            if param.ty.mutable:
+                                mut_ptr.append(index)
+                            else:
+                                ptr_params.append(index)
                         else:
-                            ptr_params.append(index)
-                    elif inner in SCALAR_C_TYPES.values():
-                        params.append(inner)
-                        scalar_ref.append(index)
-                        if param.ty.mutable:
-                            mut_ptr.append(index)
-                        else:
-                            ptr_params.append(index)
+                            raise C99UnsupportedError(
+                                "`&` parameter that is not a `Vec` or scalar",
+                                item.line,
+                            )
                     else:
-                        raise C99UnsupportedError(
-                            "`&` parameter that is not a `Vec` or scalar",
-                            item.line,
-                        )
-                else:
-                    params.append(self._type_of(param.ty, item.line))
-            owned_params = tuple(
-                index
-                for index, param in enumerate(item.params)
-                if getattr(param, "is_owned", False)
-            )
-            for index in owned_params:
-                if params[index] != STRING_C_TYPE:
-                    raise C99UnsupportedError(
-                        "`own` parameter that is not a String", item.line
-                    )
-                params[index] = "char *"
-            ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
-            if self._is_array_type(ret):
-                raise C99UnsupportedError("array return value", item.line)
-            owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
-            owned_vec = self._is_vec_type(ret)
-            # A C `typedef enum` is a plain integer: unit enums cross the
-            # function boundary like any scalar (Tier 2.4).
-            for candidate in params:
-                if self._is_struct_type(candidate) and self._struct_owns_heap(
-                    candidate, item.line
-                ):
-                    raise C99UnsupportedError(
-                        "struct parameter with an owning field", item.line
-                    )
-
-            # `#[no_mangle]` and `extern "C"` both mean "this symbol is part of
-            # the C ABI": the name is used verbatim so another translation unit
-            # can find it (SPEC 8.23.15).
-            exports_c = item.abi is not None or any(
-                attr.name == "no_mangle" for attr in item.attributes
-            )
-            wanted = item.name if exports_c else f"pg_{item.name}"
-            upstream = next(
-                (
-                    other
-                    for other_name, other in self._sigs.items()
-                    if other_name != item.name and other.c_name == wanted
-                ),
-                None,
-            )
-            if upstream is not None:
-                raise C99UnsupportedError(
-                    f"symbol `{upstream.c_name}` is claimed twice; "
-                    "rename one of the functions",
-                    item.line,
+                        params.append(self._type_of(param.ty, item.line))
+                owned_params = tuple(
+                    index
+                    for index, param in enumerate(item.params)
+                    if getattr(param, "is_owned", False)
                 )
-            self._sigs[item.name] = _FnSig(
-                c_name=item.name if exports_c else f"pg_{item.name}",
-                param_types=params,
-                ret_type=ret,
-                owned_ret=owned_ret,
-                owned_vec=owned_vec,
-                owned_params=owned_params,
-                ptr_params=tuple(ptr_params),
-                mut_ptr_params=tuple(mut_ptr),
-                scalar_ref_params=tuple(scalar_ref),
-            )
-            if (
-                isinstance(item.ret, A.TypeName)
-                and item.ret.name
-                in {
-                    "Iterator",
-                    "Generator",
-                }
-                and len(item.ret.args) == 1
-            ):
-                elem = item.ret.args[0]
-                self._gen_elem_by_fn[item.name] = self._type_of(elem, item.line)
-            if item.body is not None and any(
-                isinstance(node, (A.Yield, A.YieldFrom))
-                for node in _walk_ast(item.body)
-            ):
-                # `send`/`resume` hand back an `Option` of the element type.
-                self._options.setdefault("long long", "pg_option_i64")
+                for index in owned_params:
+                    if params[index] != STRING_C_TYPE:
+                        raise C99UnsupportedError(
+                            "`own` parameter that is not a String", item.line
+                        )
+                    params[index] = "char *"
+                ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
+                if self._is_array_type(ret):
+                    raise C99UnsupportedError("array return value", item.line)
+                owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
+                owned_vec = self._is_vec_type(ret)
+                # A C `typedef enum` is a plain integer: unit enums cross the
+                # function boundary like any scalar (Tier 2.4).
+                for candidate in params:
+                    if self._is_struct_type(candidate) and self._struct_owns_heap(
+                        candidate, item.line
+                    ):
+                        raise C99UnsupportedError(
+                            "struct parameter with an owning field", item.line
+                        )
+
+                # `#[no_mangle]` and `extern "C"` both mean "this symbol is part of
+                # the C ABI": the name is used verbatim so another translation unit
+                # can find it (SPEC 8.23.15).
+                exports_c = item.abi is not None or any(
+                    attr.name == "no_mangle" for attr in item.attributes
+                )
+                wanted = item.name if exports_c else f"pg_{item.name}"
+                upstream = next(
+                    (
+                        other
+                        for other_name, other in self._sigs.items()
+                        if other_name != item.name and other.c_name == wanted
+                    ),
+                    None,
+                )
+                if upstream is not None:
+                    raise C99UnsupportedError(
+                        f"symbol `{upstream.c_name}` is claimed twice; "
+                        "rename one of the functions",
+                        item.line,
+                    )
+                self._sigs[item.name] = _FnSig(
+                    c_name=item.name if exports_c else f"pg_{item.name}",
+                    param_types=params,
+                    ret_type=ret,
+                    owned_ret=owned_ret,
+                    owned_vec=owned_vec,
+                    owned_params=owned_params,
+                    ptr_params=tuple(ptr_params),
+                    mut_ptr_params=tuple(mut_ptr),
+                    scalar_ref_params=tuple(scalar_ref),
+                )
+                if (
+                    isinstance(item.ret, A.TypeName)
+                    and item.ret.name
+                    in {
+                        "Iterator",
+                        "Generator",
+                    }
+                    and len(item.ret.args) == 1
+                ):
+                    elem = item.ret.args[0]
+                    self._gen_elem_by_fn[item.name] = self._type_of(elem, item.line)
+                if item.body is not None and any(
+                    isinstance(node, (A.Yield, A.YieldFrom))
+                    for node in _walk_ast(item.body)
+                ):
+                    # `send`/`resume` hand back an `Option` of the element type.
+                    self._options.setdefault("long long", "pg_option_i64")
+                _collected_any[0] = True
+                _collected_count[0] += 1
+            except C99UnsupportedError as _exc:
+                if not _first_collect_error:
+                    _first_collect_error.append(_exc)
+                _collect_skipped[0] += 1
+                continue
+        if _first_collect_error and (not _collected_any[0] or (_collect_skipped[0] <= 1 and _collected_count[0] < 5)):
+            raise _first_collect_error[0]
+            raise _first_collect_error[0]
+        self._collected = True
 
     def _collect_consts(self) -> None:
         """Record top-level `const` items and settle each one's C type.
@@ -2832,6 +2901,10 @@ class CCodeGen:
                 )
             return f"{ret} (*)({', '.join(params) if params else 'void'})"
         if isinstance(ty, A.TypeName):
+            if ty.name in self._skipped_types:
+                raise C99UnsupportedError(
+                    f"skipped type `{ty.name}`", line
+                )
             if ty.name in self._unions:
                 return f"pg_{ty.name}"
             if ty.name in self._structs:
@@ -2913,6 +2986,42 @@ class CCodeGen:
                 if isinstance(target, A.TypeName) and target.name in {"i128", "u128"}:
                     return True
                 if isinstance(target, A.Type) and "i128" in str(target):
+                    return True
+        return False
+
+    def _fn_uses_skipped_type(self, fn: A.FnDecl) -> bool:
+        """Whether *fn* mentions a struct/union type that was skipped."""
+        for node in _walk_ast(fn):
+            if isinstance(node, A.TypeName) and node.name in self._skipped_types:
+                return True
+            if isinstance(node, A.TypeName) and node.name == "Vec" and node.args:
+                arg = node.args[0]
+                if isinstance(arg, A.TypeName):
+                    if arg.name not in C_TYPES:
+                        return True
+                    if C_TYPES[arg.name] not in VEC_ELEM_SLUGS:
+                        return True
+            if isinstance(node, A.TypeTuple):
+                return True
+            if isinstance(node, A.TypeUnit):
+                return True
+            if isinstance(node, A.TypeName) and node.name in {"i128", "u128", "char"}:
+                return True
+            if isinstance(node, A.TypeRef):
+                inner = node.inner
+                if isinstance(inner, A.TypeName):
+                    if inner.name in self._skipped_types:
+                        return True
+                    if inner.name in self._structs or inner.name in self._unions or inner.name in self._enums:
+                        return True
+                    if inner.name in {"i128", "u128", "char"}:
+                        return True
+                    if inner.name == "Vec" and inner.args:
+                        arg = inner.args[0]
+                        if isinstance(arg, A.TypeName):
+                            if arg.name not in C_TYPES or C_TYPES[arg.name] not in VEC_ELEM_SLUGS:
+                                return True
+                if isinstance(inner, (A.TypeTuple, A.TypeUnit)):
                     return True
         return False
 
