@@ -2540,6 +2540,8 @@ class RustCodegen:
         def _convertible(ty) -> bool:
             if isinstance(ty, (TypeRef, TypeSlice, TypeArray)):
                 return _convertible(ty.inner)
+            if isinstance(ty, TypeTuple):
+                return all(_convertible(elem) for elem in ty.elems)
             if isinstance(ty, TypeName):
                 if ty.name in {"Vec", "Option", "HashMap", "BTreeMap", "HashSet", "Result"}:
                     return all(_convertible(arg) for arg in (ty.args or []))
@@ -2574,7 +2576,7 @@ class RustCodegen:
                     if not all(_convertible(param.ty) for param in params):
                         self.pyclass_names.discard(target)
                         break
-                    if not _convertible(method.ret):
+                    if method.ret is not None and not _convertible(method.ret):
                         self.pyclass_names.discard(target)
                         break
 
@@ -5041,6 +5043,8 @@ class RustCodegen:
     def _convertible_at_export(self, ty) -> bool:
         if isinstance(ty, (TypeRef, TypeSlice, TypeArray)):
             return self._convertible_at_export(ty.inner)
+        if isinstance(ty, TypeTuple):
+            return all(self._convertible_at_export(elem) for elem in ty.elems)
         if isinstance(ty, TypeName):
             if ty.name in {"Vec", "Option", "HashMap", "BTreeMap", "HashSet", "Result"}:
                 return all(self._convertible_at_export(a) for a in (ty.args or []))
