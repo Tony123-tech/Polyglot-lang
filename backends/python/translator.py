@@ -20773,19 +20773,20 @@ def _selenium_find_text_mode(handle, text, timeout_ms, all_elements, exact):
             f"//*[{condition} and not(.//*[contains(normalize-space(.), {literal})])]"
         )
     seconds = max(int(timeout_ms), 1) / 1000.0
-    try:
-        if all_elements:
+    if all_elements:
+        try:
             elements = WebDriverWait(record["driver"], seconds).until(
                 EC.presence_of_all_elements_located((By.XPATH, xpath))
             )
-        else:
-            element = WebDriverWait(record["driver"], seconds).until(
-                EC.presence_of_element_located((By.XPATH, xpath))
-            )
+        except Exception as error:
+            return _selenium_find_error(imports, error, cleaned, timeout_ms)
+        return _Result.from_ok(_selenium_store_elements(record, elements))
+    try:
+        element = WebDriverWait(record["driver"], seconds).until(
+            EC.presence_of_element_located((By.XPATH, xpath))
+        )
     except Exception as error:
         return _selenium_find_error(imports, error, cleaned, timeout_ms)
-    if all_elements:
-        return _Result.from_ok(_selenium_store_elements(record, elements))
     _SELENIUM_NEXT_HANDLE[0] += 1
     element_handle = _SELENIUM_NEXT_HANDLE[0]
     record["elements"][element_handle] = element
