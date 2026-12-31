@@ -2099,24 +2099,154 @@ class C99Lane(Lane):
 
     # -- printing --------------------------------------------------------
 
-    def conversion(self, ty: Ty | None) -> str:
+    def _parse_format_spec(self, spec: str):
+        """Parse a Rust format spec subset. Returns dict or None if unparseable."""
+        s = spec
+        align = None
+        fill = None
+        # fill + align
+        if len(s) >= 2 and s[1] in "<>^":
+            fill = s[0]
+            align = s[1]
+            s = s[2:]
+        elif len(s) >= 1 and s[0] in "<>^":
+            align = s[0]
+            s = s[1:]
+        # sign
+        sign = ""
+        if s and s[0] in "+- ":
+            sign = s[0]
+            s = s[1:]
+        # #
+        hash_flag = False
+        if s.startswith("#"):
+            hash_flag = True
+            s = s[1:]
+        # 0 flag
+        zero = False
+        if s.startswith("0"):
+            zero = True
+            s = s[1:]
+        # width
+        width = ""
+        while s and s[0].isdigit():
+            width += s[0]
+            s = s[1:]
+        # precision
+        precision = None
+        if s.startswith("."):
+            s = s[1:]
+            prec = ""
+            while s and s[0].isdigit():
+                prec += s[0]
+                s = s[1:]
+            precision = prec
+        typ = s
+        s = ""
+        # validate typ charset
+        if typ not in {"", "d", "x", "X", "o", "b", "s", "c"}:
+            return None
+        return {
+            "align": align,
+            "fill": fill,
+            "sign": sign,
+            "hash": hash_flag,
+            "zero": zero,
+            "width": width,
+            "precision": precision,
+            "type": typ,
+        }
+
+    def conversion(self, ty: Ty | None, spec: str = "") -> str:
         if ty is None:
-            return "%lld"
-        if ty.kind == "i64":
-            return "%lld"
-        if ty.kind == "f64":
-            return "%s"
-        if ty.kind == "bool":
-            # `{}` on a bool prints `true`/`false`, not `1`/`0`: the two lanes
-            # must agree on what a program prints, and the reference says words.
-            return "%s"
-        if ty.kind == "char":
-            return "%c"
-        if ty.kind == "str":
-            return "%s"
-        if ty.kind == "struct":
+            ty_kind = "i64"
+        else:
+            ty_kind = ty.kind
+        # Base conversion for a bare `{}`.
+        if ty_kind == "i64":
+            base_letter = "d"
+            base = "%lld"
+        elif ty_kind == "f64":
+            base_letter = "s"  # floats go through _pl_f64 -> string
+            base = "%s"
+        elif ty_kind == "bool":
+            base_letter = "s"
+            base = "%s"
+        elif ty_kind == "char":
+            base_letter = "c"
+            base = "%c"
+        elif ty_kind == "str":
+            base_letter = "s"
+            base = "%s"
+        elif ty_kind == "struct":
             raise self.fail(f"printing a {ty.text} has no C form")
-        return "%lld"
+        else:
+            base_letter = "d"
+            base = "%lld"
+
+        if spec == "":
+            return base
+        # `?` is handled by the caller before reaching here; reject unknown.
+        if spec == "?":
+            if ty_kind in {"i64", "f64", "bool", "char"}:
+                return base
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+
+        parsed = self._parse_format_spec(spec)
+        if parsed is None:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+
+        # Float/bool/char specs beyond the empty one are left for P2.
+        if ty_kind in {"f64", "bool", "char"}:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+
+        if ty_kind == "str":
+            # Only width + right-align supported for strings.
+            if parsed["align"] in {"<", "^"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "s"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["precision"] is not None:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] or parsed["sign"] or parsed["zero"]:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            width = parsed["width"]
+            if width:
+                return f"%{width}s"
+            return "%s"
+
+        # i64
+        if parsed["align"] in {"<", "^"}:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        if parsed["precision"] is not None:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        typ = parsed["type"]
+        if typ in {"", "d"}:
+            letter = "d"
+        elif typ == "x":
+            letter = "x"
+        elif typ == "X":
+            letter = "X"
+        elif typ == "o":
+            letter = "o"
+        else:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        # binary has no printf letter: reject.
+        if parsed["type"] == "b":
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        flags = ""
+        if parsed["hash"]:
+            flags += "#"
+        if parsed["sign"] == "+":
+            flags += "+"
+        elif parsed["sign"] == " ":
+            flags += " "
+        zero = "0" if parsed["zero"] else ""
+        width = parsed["width"]
+        # zero-pad only meaningful with width; keep as requested.
+        conv = "%" + flags + zero + width + "ll" + letter
+        # octal/hex don't take 'll'? they do: %llx, %llo, %llX
+        return conv
 
     def printf(self, args: list[irl.Expr], newline: bool) -> str:
         tail = "\n" if newline else ""
@@ -2127,25 +2257,25 @@ class C99Lane(Lane):
         if args and isinstance(args[0], irl.EStr):
             pieces, specs = split_format_fields(args[0].value)
             escaped = [piece.replace("%", "%%") for piece in pieces]
-            conversions = [self.conversion(arg.ty) for arg in args[1:]]
-            if len(conversions) != len(specs):
+            if len(specs) != len(args) - 1:
                 raise self.fail(
                     "a format string whose placeholder count does not match its arguments"
                 )
+            # Validate each spec and build its conversion.
+            conversions = []
             for spec, arg in zip(specs, args[1:]):
                 if spec == "":
+                    conversions.append(self.conversion(arg.ty, ""))
                     continue
-                # `{:?}` on a scalar prints the value itself; on a string it
-                # quotes it, which a `%s` conversion would silently drop. Any
-                # other spec is alignment or a base this printf cannot express,
-                # and dropping it would print the right value in the wrong shape.
                 if (
                     spec == "?"
                     and arg.ty is not None
                     and arg.ty.kind in {"i64", "f64", "bool", "char"}
                 ):
+                    conversions.append(self.conversion(arg.ty, "?"))
                     continue
-                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+                # Supported subset (G-06): validate by building conversion.
+                conversions.append(self.conversion(arg.ty, spec))
             body = escaped[0]
             for index, conv in enumerate(conversions):
                 body += conv + escaped[index + 1]
