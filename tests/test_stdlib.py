@@ -1060,3 +1060,51 @@ def test_stdlib_growth_native_backend(native_ns):
     assert counter.get("y") == 5
     counter.remove("x")
     assert counter.keys() == ["y"]
+
+    # New helpers parity smoke
+    assert native_ns["min3_i64"](1, 2, 3) == 1
+    assert native_ns["max3_i64"](1, 2, 3) == 3
+    assert native_ns["saturating_add_i64"](9223372036854775807, 1) == 9223372036854775807
+    assert native_ns["gcd3"](12, 18, 24) == 6
+    assert native_ns["pow_i64"](2, 10) == 1024
+    assert native_ns["ceil_f64"](1.2) == 2.0
+    assert native_ns["floor_f64"](1.9) == 1.0
+    assert native_ns["round_f64"](1.6) == 2.0
+    assert native_ns["bit_count_i64"](7) == 3
+    assert native_ns["trailing_zeros_i64"](8) == 3
+    assert native_ns["leading_zeros_i64"](1) == 63
+    assert native_ns["sin_f64"](0.0) == 0.0
+    assert abs(native_ns["cos_f64"](0.0) - 1.0) < 1e-9
+    assert native_ns["cbrt_f64"](8.0) == 2.0
+    assert native_ns["bool_to_i64"](True) == 1
+    assert native_ns["is_zero"](0) is True
+
+    assert native_ns["remove_suffix"]("hello", "lo") == "hel"
+    assert native_ns["ensure_prefix"]("bar", "foo") == "foobar"
+    assert native_ns["collapse_whitespace"]("a   b") == "a b"
+    assert native_ns["title_case"]("hello world") == "Hello World"
+    assert native_ns["byte_count"]("hi") == 2
+    assert native_ns["normalize_spaces"]("  a  b  ") == "a b"
+    assert native_ns["is_blank"]("   ") is True
+    assert native_ns["reverse_words"]("a b c") == "c b a"
+    assert native_ns["to_snake_case"]("HelloWorld") == "hello_world"
+    assert native_ns["split_at"]("abcde", 2) == ("ab", "cde")
+    assert native_ns["count_occurrences_str"]("banana", "an") == 2
+
+    assert native_ns["all_positive"]([1, 2, 3]) is True
+    assert native_ns["count_positive"]([1, -2, 3]) == 2
+    assert native_ns["running_min"]([3, 1, 2]) == [3, 1, 1]
+    assert native_ns["sort_descending"]([1, 3, 2]) == [3, 2, 1]
+    assert native_ns["flatten_vecs"]([[1, 2], [3]]) == [1, 2, 3]
+    assert native_ns["max_pair"]([1, 2], [3, 1]) == [3, 2]
+    assert native_ns["min_pair"]([1, 2], [3, 1]) == [1, 1]
+    assert native_ns["range_vec"](0, 5, 1) == [0, 1, 2, 3, 4]
+    assert native_ns["iota"](4) == [0, 1, 2, 3]
+    assert native_ns["fill_vec"](3, 7) == [7, 7, 7]
+    assert native_ns["concat_vecs"]([1, 2], [3, 4]) == [1, 2, 3, 4]
+    assert native_ns["prefix_sum"]([1, 2, 3]) == [1, 3, 6]
+    assert native_ns["suffix_sum"]([1, 2, 3]) == [6, 5, 3]
+    assert native_ns["unique_count"]([1, 1, 2]) == 2
+    assert native_ns["zip_product"]([2, 3], [4, 5]) == [8, 15]
+    assert native_ns["windows_sum"]([1, 2, 3, 4], 2) == [3, 5, 7]
+    assert native_ns["chunk"]([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]

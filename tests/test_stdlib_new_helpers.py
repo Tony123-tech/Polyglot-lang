@@ -180,3 +180,4 @@ def test_algo_edge_empty(tmp_path: Path):
     assert ns["frequencies"]([]) == []
     assert ns["sort_descending"]([]) == []
     assert ns["running_sum"]([]) == []
+
