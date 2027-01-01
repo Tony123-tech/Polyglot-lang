@@ -785,6 +785,7 @@ class PythonLane(Lane):
             if isinstance(item, irl.IEnum)
         }
         self.impl_methods: dict[str, list[irl.IFn]] = {}
+        self._union_base_emitted = False
         for item in module.items:
             if not isinstance(item, irl.IImpl) or item.ty.ty is None:
                 continue
@@ -859,7 +860,7 @@ class PythonLane(Lane):
             for sub in item.items or []:
                 self.item(sub)
         elif isinstance(item, irl.IUnion):
-            raise self.refuse(item, "a C-style union has no Python representation")
+            self.union(item)
         elif isinstance(item, irl.IUnsupported):
             raise self.refuse(item)
 
@@ -908,6 +909,109 @@ class PythonLane(Lane):
             for method in self.impl_methods.get(item.name, []):
                 self.out.line("")
                 self.function(method, owner=item.name, in_class=True)
+        self.out.blank()
+
+    def _emit_union_base(self) -> None:
+        lines = [
+            "import struct as _pl_struct",
+            "class _UnionBase:",
+            '    """Byte storage for a C-style union (SPEC 8.23.14)."""',
+            "    __slots__ = (\"_buf\",)",
+            "    _KINDS = {}",
+            "    _SIZE = 0",
+            "    def __init__(self, **values):",
+            "        object.__setattr__(self, \"_buf\", bytearray(type(self)._SIZE))",
+            "        if len(values) != 1:",
+            "            raise TypeError(f\"union {type(self).__name__} needs exactly one field, got {len(values)}\")",
+            "        for name, value in values.items():",
+            "            self._write(name, value)",
+            "    def _write(self, name, value):",
+            "        kind = type(self)._KINDS.get(name)",
+            "        if kind is None:",
+            "            raise TypeError(f\"union {type(self).__name__} has no field {name!r}\")",
+            "        _width, code = _UNION_KINDS[kind]",
+            "        if kind == \"bool\":",
+            "            value = bool(value)",
+            "        packed = _pl_struct.pack(\"<\" + code, value)",
+            "        buf = object.__getattribute__(self, \"_buf\")",
+            "        buf[0:len(packed)] = packed",
+            "    def _read(self, name):",
+            "        kind = type(self)._KINDS.get(name)",
+            "        if kind is None:",
+            "            raise TypeError(f\"union {type(self).__name__} has no field {name!r}\")",
+            "        _width, code = _UNION_KINDS[kind]",
+            "        buf = object.__getattribute__(self, \"_buf\")",
+            "        return _pl_struct.unpack_from(\"<\" + code, buf, 0)[0]",
+            "    def _copy(self):",
+            "        clone = object.__new__(type(self))",
+            "        object.__setattr__(clone, \"_buf\", bytearray(object.__getattribute__(self, \"_buf\")))",
+            "        return clone",
+        ]
+        for line in lines:
+            self.out.line(line)
+        self.out.line("_UNION_KINDS = {")
+        with self.out.indent():
+            for k, v in [
+                ("i8", (1, "b")), ("i16", (2, "h")), ("i32", (4, "i")), ("i64", (8, "q")),
+                ("u8", (1, "B")), ("u16", (2, "H")), ("u32", (4, "I")), ("u64", (8, "Q")),
+                ("usize", (8, "Q")), ("isize", (8, "q")),
+                ("f32", (4, "f")), ("f64", (8, "d")),
+                ("bool", (1, "?")), ("char", (4, "I")),
+            ]:
+                self.out.line(f'{k!r}: {v},')
+        self.out.line("}")
+        self.out.blank()
+
+    def union(self, item: irl.IUnion) -> None:
+        """Emit a buffer-backed class sharing one byte range, like the translator."""
+        if not self._union_base_emitted:
+            self._emit_union_base()
+            self._union_base_emitted = True
+        fields = [name for name, _, _ in item.fields]
+        kinds: dict[str, str] = {}
+        widths: list[int] = []
+        _KIND_WIDTHS = {
+            "i8": 1, "i16": 2, "i32": 4, "i64": 8,
+            "u8": 1, "u16": 2, "u32": 4, "u64": 8,
+            "usize": 8, "isize": 8,
+            "f32": 4, "f64": 8,
+            "bool": 1,
+            "char": 4,
+        }
+        for name, ty_text, _pub in item.fields:
+            kind = (ty_text.text or "").strip()
+            # Normalise spelling: i8 stays i8; unannotated defaults to i64.
+            if kind not in _KIND_WIDTHS:
+                # Try the resolved Ty kind as a fallback (primitives store as i64).
+                ty = getattr(ty_text, "ty", None)
+                if ty is not None and getattr(ty, "kind", "") in _KIND_WIDTHS:
+                    kind = ty.kind
+                else:
+                    kind = "i64"
+            if kind not in _KIND_WIDTHS:
+                raise self.refuse(
+                    item,
+                    f"field `{name}` is {kind or 'not a scalar'}; a union field must be an integer, float or bool",
+                )
+            kinds[name] = kind
+            widths.append(_KIND_WIDTHS[kind])
+        size = max(widths) if widths else 1
+        self.out.line(f"class {item.name}(_UnionBase):")
+        with self.out.indent():
+            self.out.line('"""A lowered union."""')
+            self.out.line("__slots__ = ()")
+            self.out.line(
+                "_KINDS = {"
+                + ", ".join(f"{name!r}: {kind!r}" for name, kind in kinds.items())
+                + "}"
+            )
+            self.out.line(f"_SIZE = {size}")
+            for name in fields:
+                self.out.line(
+                    f"{name} = property("
+                    f'lambda self: self._read({name!r}), '
+                    f'lambda self, value: self._write({name!r}, value))'
+                )
         self.out.blank()
 
     def enum(self, item: irl.IEnum) -> None:
@@ -985,19 +1089,22 @@ class PythonLane(Lane):
                 if not fn.body.stmts and fn.body.tail is None:
                     # An empty body still needs a statement inside `try:`.
                     self.out.line("pass")
-                self.block_stmts(fn.body, tail=False)
-                if fn.body.tail is not None:
-                    if self.returns_a_value(fn):
-                        ret = fn.ret.ty if fn.ret is not None else None
-                        value = self.exit_wrapped(
-                            self.wrap_to(ret, self.expr(fn.body.tail))
-                        )
-                        self.out.line(f"return {value}")
-                    else:
-                        # A block's last expression without a `;` is its tail.
-                        # In a unit function that tail still runs — a trailing
-                        # `match` prints its arm — so emit it as a statement.
-                        self.stmt_expr(fn.body.tail)
+                # `return` of a value-returning function must be evaluated
+                # before the function's `defer` bodies run (SPEC: compute the
+                # return value first, then run defer).  Emitting it after
+                # `block_stmts` put it outside the defer `try`/`finally`, so
+                # defer mutated the binding before the return read it.  Passing
+                # `tail=True, as_return=True` evaluates it inside the try.
+                self._fn_ret_ty = fn.ret.ty if fn.ret is not None else None
+                self.block_stmts(fn.body, tail=True, as_return=self.returns_a_value(fn))
+                self._fn_ret_ty = None
+                if fn.body.tail is not None and not self.returns_a_value(fn):
+                    # A block's last expression without a `;` is its tail.
+                    # In a unit function that tail still runs — a trailing
+                    # `match` prints its arm — so emit it as a statement.  (For
+                    # value-returning functions the tail is emitted as a
+                    # `return` inside block_stmts above.)
+                    self.stmt_expr(fn.body.tail)
                 if self.is_generator(fn) and not self.suspends:
                     # Declared `Iterator<T>` but never suspends: CPython decides
                     # generator-ness from the compiled body, so `yield from
@@ -1028,7 +1135,7 @@ class PythonLane(Lane):
 
     # -- statements -------------------------------------------------------
 
-    def block_stmts(self, block: irl.Block, *, tail: bool = True) -> None:
+    def block_stmts(self, block: irl.Block, *, tail: bool = True, as_return: bool = False) -> None:
         """Emit statements; `defer` bodies run at the end of this block.
 
         A block's last expression is evaluated for its effect when the block
@@ -1050,13 +1157,13 @@ class PythonLane(Lane):
         if shadowed:
             self.out.line("try:")
             with self.out.indent():
-                self.block_body(block, tail=tail, defers=defers)
+                self.block_body(block, tail=tail, defers=defers, as_return=as_return)
             self.out.line("finally:")
             with self.out.indent():
                 for name, slot in reversed(saved_shadow):
                     self.out.line(f"{name} = {slot}")
         else:
-            self.block_body(block, tail=tail, defers=defers)
+            self.block_body(block, tail=tail, defers=defers, as_return=as_return)
         self.shadow_slot_stack.pop()
         self.scopes.pop()
         # Restore by assignment, not `pop()` then `extend(saved)`: the extend
@@ -1094,21 +1201,21 @@ class PythonLane(Lane):
         return f"_pl_sh{self.shadow}_{name}"
 
     def block_body(
-        self, block: irl.Block, *, tail: bool, defers: list[irl.Stmt]
+        self, block: irl.Block, *, tail: bool, defers: list[irl.Stmt], as_return: bool = False
     ) -> None:
         """Emit a block's statements and its defers, without its scope frame."""
         if defers:
             self.out.line("try:")
             with self.out.indent():
-                self.block_suite(block, tail=tail)
+                self.block_suite(block, tail=tail, as_return=as_return)
             self.out.line("finally:")
             with self.out.indent():
                 for stmt in reversed(defers):
                     self.defer_body(stmt)
             return
-        self.block_suite(block, tail=tail)
+        self.block_suite(block, tail=tail, as_return=as_return)
 
-    def block_suite(self, block: irl.Block, *, tail: bool) -> None:
+    def block_suite(self, block: irl.Block, *, tail: bool, as_return: bool = False) -> None:
         """Emit a block's statements, with `pass` when there are none.
 
         Python refuses an empty suite, and an empty block is legal Polyglot:
@@ -1125,7 +1232,14 @@ class PythonLane(Lane):
             if not isinstance(stmt, (irl.SDefer, irl.SErrDefer)):
                 self.stmt(stmt)
         if tail and block.tail is not None:
-            self.stmt_expr(block.tail)
+            if as_return:
+                ret = getattr(self, "_fn_ret_ty", None)
+                value = self.exit_wrapped(
+                    self.wrap_to(ret, self.expr(block.tail))
+                )
+                self.out.line(f"return {value}")
+            else:
+                self.stmt_expr(block.tail)
         if self.out.since(mark) == 0:
             self.out.line("pass")
 
