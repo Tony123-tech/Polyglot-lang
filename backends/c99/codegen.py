@@ -1934,6 +1934,27 @@ class CCodeGen:
         self._results.setdefault(struct, (ok_ct, err_ct))
         return struct
 
+    def _register_tuple_cts(self, cts: list, line: int) -> str:
+        parts = []
+        for ct in cts:
+            token = None
+            for k, v in _CT_NAME.items():
+                if k == ct:
+                    token = v
+                    break
+            if token is None:
+                token = ct.replace(" ", "").replace("*", "p").replace("pg_", "")
+            parts.append(token)
+        name = "tuple_" + "_".join(parts)
+        if name not in self._structs:
+            self._structs[name] = [(f"f{i}", ct) for i, ct in enumerate(cts)]
+            _CT_NAME[f"pg_{name}"] = name
+        return f"pg_{name}"
+
+    def _register_tuple(self, elems: list, line: int) -> str:
+        cts = [self._type_of(e, line) for e in elems]
+        return self._register_tuple_cts(cts, line)
+
     def _is_result_type(self, c_type: str) -> bool:
         return c_type in self._results
 
@@ -3044,6 +3065,8 @@ class CCodeGen:
             return dyn_type
         if isinstance(ty, A.TypeUnit):
             return "void"
+        if isinstance(ty, A.TypeTuple):
+            return self._register_tuple(ty.elems, ty.line or line)
         if isinstance(ty, A.TypeArray):
             base = self._type_of(ty.inner, line)
             if "[" in base or base == "void":
@@ -3161,7 +3184,7 @@ class CCodeGen:
                         or C_TYPES[arg.name] not in VEC_ELEM_SLUGS
                     ):
                         return node
-            elif isinstance(node, (A.TypeTuple, A.TypeUnit)):
+            elif isinstance(node, A.TypeUnit):
                 return node
         # A reference to a user aggregate is also outside the lane.
         for node in _walk_ast(fn):
@@ -3651,6 +3674,8 @@ class CCodeGen:
         if not isinstance(stmt.pattern, A.PatIdent):
             if isinstance(stmt.pattern, A.PatStruct):
                 return self._emit_let_struct(stmt, indent=indent)
+            if isinstance(stmt.pattern, A.PatTuple):
+                return self._emit_let_tuple(stmt, indent=indent)
             raise C99UnsupportedError("destructuring `let`", stmt.line)
         if stmt.else_branch is not None:
             raise C99UnsupportedError("`let ... else`", stmt.line)
@@ -3890,6 +3915,31 @@ class CCodeGen:
             local_name = f"v{self._counter}_{fpat.name}"
             self._scopes[-1][fpat.name] = _Var(c_name=local_name, c_type=ct)
             lines.append(f"{indent}{ct} {local_name} = {tmp}.{fname};")
+        return lines
+
+    def _emit_let_tuple(self, stmt: A.LetStmt, *, indent: str) -> list[str]:
+        pat = stmt.pattern
+        value = self._expr(stmt.value)
+        ct = self._infer(stmt.value)
+        if ct is None or not ct.startswith("pg_tuple_"):
+            raise C99UnsupportedError("tuple destructuring", stmt.line)
+        struct_name = ct[3:]
+        fields = self._structs[struct_name]
+        if len(pat.elems) != len(fields):
+            raise C99UnsupportedError("tuple arity mismatch", stmt.line)
+        self._counter += 1
+        tmp = f"v{self._counter}_tuple"
+        lines = [f"{indent}{ct} {tmp} = {value};"]
+        for i, elem_pat in enumerate(pat.elems):
+            if isinstance(elem_pat, A.PatWildcard):
+                continue
+            if not isinstance(elem_pat, A.PatIdent):
+                raise C99UnsupportedError("nested tuple destructuring", stmt.line)
+            fct = fields[i][1]
+            self._counter += 1
+            local_name = f"v{self._counter}_{elem_pat.name}"
+            self._scopes[-1][elem_pat.name] = _Var(c_name=local_name, c_type=fct)
+            lines.append(f"{indent}{fct} {local_name} = {tmp}.f{i};")
         return lines
 
     def _emit_expr_stmt(self, stmt: A.ExprStmt, *, indent: str) -> list[str]:
@@ -4680,6 +4730,8 @@ class CCodeGen:
             return self._method_call(node)
         if isinstance(node, A.ArrayExpr):
             return self._vec_literal(node)
+        if isinstance(node, A.TupleExpr):
+            return self._tuple_expr(node)
         if isinstance(node, A.Index):
             return self._vec_index(node)
         if isinstance(node, A.StructLiteral):
@@ -5167,6 +5219,17 @@ class CCodeGen:
             rendered.append(f".{fname} = {self._expr(expr)}")
         return f"(pg_{node.path}){{ {', '.join(rendered)} }}"
 
+    def _tuple_expr(self, node: A.TupleExpr) -> str:
+        elems = [self._expr(e) for e in node.elems]
+        # Infer the tuple type to get/register the struct.
+        ct = self._infer(node)
+        if ct is None or not ct.startswith("pg_tuple_"):
+            raise C99UnsupportedError("tuple expression", node.line if hasattr(node, "line") else 0)
+        name = ct[3:]
+        fields = self._structs[name]
+        inits = ", ".join(f".f{i} = {e}" for i, e in enumerate(elems))
+        return f"(({ct}){{ {inits} }})"
+
     def _field(self, node: A.Field) -> str:
         receiver_type = self._infer(node.receiver)
         struct_name = self._struct_name(receiver_type, node.line)
@@ -5176,10 +5239,14 @@ class CCodeGen:
                     f"field `{struct_name}.{node.name}`", node.line
                 )
             return f"({self._expr(node.receiver)}.{node.name})"
+        # Tuple field access: `.0`, `.1`, ... map to `f0`, `f1`, ...
+        field_name = node.name
+        if struct_name.startswith("tuple_") and node.name.isdigit():
+            field_name = f"f{node.name}"
         fields = dict(self._structs[struct_name])
-        if node.name not in fields:
+        if field_name not in fields:
             raise C99UnsupportedError(f"field `{struct_name}.{node.name}`", node.line)
-        return f"({self._expr(node.receiver)}.{node.name})"
+        return f"({self._expr(node.receiver)}.{field_name})"
 
     def _match_pattern(self, pat: A.Pattern, scrut: str, line: int) -> str | None:
         if isinstance(pat, A.PatWildcard):
@@ -6129,6 +6196,11 @@ class CCodeGen:
             if node.path in self._structs or node.path in self._unions:
                 return f"pg_{node.path}"
             return None
+        if isinstance(node, A.TupleExpr):
+            elems = [self._infer(e) for e in node.elems]
+            if all(e is not None for e in elems):
+                return self._register_tuple_cts(elems, node.line if hasattr(node, "line") else 0)
+            return None
         if isinstance(node, A.Field):
             receiver_type = self._infer(node.receiver)
             if (
@@ -6138,7 +6210,10 @@ class CCodeGen:
                 and receiver_type not in self._closure_by_struct
             ):
                 fields = dict(self._structs[receiver_type[3:]])
-                return fields.get(node.name)
+                field_name = node.name
+                if receiver_type[3:].startswith("tuple_") and node.name.isdigit():
+                    field_name = f"f{node.name}"
+                return fields.get(field_name)
             return None
         if isinstance(node, A.Ident):
             for scope in reversed(self._scopes):
