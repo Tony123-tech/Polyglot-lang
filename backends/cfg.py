@@ -357,7 +357,6 @@ def _defs(node: Any) -> set[str]:
 
 
 def compute_node_live_after(fn: FnDecl) -> dict[int, set[str]]:
-    cfg = build_cfg(fn) if False else None
     builder = CFGBuilder()
     cfg = builder.build(fn)
     compute_liveness(cfg)

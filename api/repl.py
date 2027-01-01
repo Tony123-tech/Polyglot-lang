@@ -253,7 +253,7 @@ class ReplSession:
         """True when ``line`` parses as a top-level item, not a statement."""
         try:
             program = parse(lex(line + "\n"))
-        except Exception:
+        except (LexError, ParseError):
             return False
         return bool(program.items)
 
