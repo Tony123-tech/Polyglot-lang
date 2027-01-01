@@ -88,13 +88,18 @@ class PatternMixin:
         parts = self._split_path(path)
         if not parts:
             return ast.Name(id="None", ctx=ast.Load())
-        expr: ast.expr = ast.Name(id=parts[0], ctx=ast.Load())
+        expr: ast.expr = ast.Name(id=self._python_identifier(parts[0]), ctx=ast.Load())
         for part in parts[1:]:
-            expr = ast.Attribute(value=expr, attr=part, ctx=ast.Load())
+            expr = ast.Attribute(value=expr, attr=self._python_identifier(part), ctx=ast.Load())
         return expr
 
     def _python_identifier(self, name: str) -> str:
-        return name.replace("-", "_")
+        import keyword
+
+        name = name.replace("-", "_")
+        if keyword.iskeyword(name):
+            name = name + "_"
+        return name
 
     def _builtin_option_result_pattern(
         self,
