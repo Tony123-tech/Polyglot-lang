@@ -297,17 +297,6 @@ def _is_allocating_concat(node) -> bool:
     )
 
 
-def _returns_allocated_string(body) -> bool:
-    import compiler.core.ast_nodes as A
-
-    if body is None:
-        return False
-    if body.tail is not None and _is_allocating_concat(body.tail):
-        return True
-    for stmt in body.stmts:
-        if isinstance(stmt, A.Return) and _is_allocating_concat(stmt.value):
-            return True
-    return False
 
 
 def _c_string_literal(value: str) -> str:
@@ -1271,7 +1260,7 @@ class CCodeGen:
                                 mut_ptr.append(index)
                             else:
                                 ptr_params.append(index)
-                        elif inner in SCALAR_C_TYPES.values():
+                        elif inner in SCALAR_C_TYPES.values() or inner == STRING_C_TYPE:
                             params.append(inner)
                             scalar_ref.append(index)
                             if param.ty.mutable:
@@ -1299,7 +1288,7 @@ class CCodeGen:
                 ret = self._type_of(item.ret, item.line) if item.ret is not None else "void"
                 if self._is_array_type(ret):
                     raise C99UnsupportedError("array return value", item.line)
-                owned_ret = ret == STRING_C_TYPE and _returns_allocated_string(item.body)
+                owned_ret = ret == STRING_C_TYPE and self._returns_allocated_string(item.body)
                 owned_vec = self._is_vec_type(ret)
                 # A C `typedef enum` is a plain integer: unit enums cross the
                 # function boundary like any scalar (Tier 2.4).
@@ -2056,6 +2045,55 @@ class CCodeGen:
             "}",
             "",
         ]
+
+    def _node_allocates_string(self, node) -> bool:
+        """True when ``node`` evaluates to a heap-owned String."""
+        import compiler.core.ast_nodes as A
+
+        if node is None:
+            return False
+        if (
+            isinstance(node, A.Binary)
+            and node.op == "+"
+            and not (
+                isinstance(node.left, A.LitStr)
+                and isinstance(node.right, A.LitStr)
+            )
+        ):
+            return True
+        if isinstance(node, A.MacroCall) and node.path == "format":
+            return True
+        if isinstance(node, A.Call) and isinstance(node.func, A.Ident):
+            sig = self._sigs.get(node.func.name)
+            if sig is not None and getattr(sig, "owned_ret", False):
+                return True
+        return False
+
+    def _returns_allocated_string(self, body) -> bool:
+        import compiler.core.ast_nodes as A
+
+        if body is None:
+            return False
+        # Track locals bound to an allocating expression, so a function that
+        # returns such a local is treated as owning its result.
+        owned_locals: set[str] = set()
+        for stmt in body.stmts:
+            if isinstance(stmt, A.LetStmt) and stmt.pattern is not None and getattr(
+                stmt.pattern, "name", None
+            ) and self._node_allocates_string(stmt.value):
+                owned_locals.add(stmt.pattern.name)
+        if body.tail is not None:
+            if self._node_allocates_string(body.tail):
+                return True
+            if isinstance(body.tail, A.Ident) and body.tail.name in owned_locals:
+                return True
+        for stmt in body.stmts:
+            if isinstance(stmt, A.Return):
+                if self._node_allocates_string(stmt.value):
+                    return True
+                if isinstance(stmt.value, A.Ident) and stmt.value.name in owned_locals:
+                    return True
+        return False
 
     def _owns_heap_ct(self, ct: str) -> bool:
         if ct.startswith(("pg_hashmap_", "pg_hashset_")):
@@ -3569,7 +3607,14 @@ class CCodeGen:
             return self._emit_expr_stmt(stmt, indent=indent)
         if isinstance(stmt, A.Assign):
             self._refuse_owned_reassign(stmt.target, stmt.line)
-            return [f"{indent}{self._lvalue(stmt.target)} = {self._expr(stmt.value)};"]
+            # Free the previous owned String on reassignment to avoid leaks
+            # (e.g. to_iso_string's conditional result).
+            free_old = ""
+            if isinstance(stmt.target, A.Ident):
+                var = self._lookup_local(stmt.target.name)
+                if var is not None and var.owned_string and not var.moved:
+                    free_old = f"__poly_drop_owned_String(&{var.c_name}); "
+            return [f"{indent}{free_old}{self._lvalue(stmt.target)} = {self._expr(stmt.value)};"]
         if isinstance(stmt, A.CompoundAssign):
             op = stmt.op[:-1]
             if op not in {"+", "-", "*", "/", "%"}:
@@ -3694,6 +3739,11 @@ class CCodeGen:
                 and isinstance(stmt.value.right, A.LitStr)
             )
         )
+        format_macro_string = (
+            c_type == STRING_C_TYPE
+            and isinstance(stmt.value, A.MacroCall)
+            and stmt.value.path == "format"
+        )
         call_sig = (
             self._sigs.get(stmt.value.func.name)
             if isinstance(stmt.value, A.Call) and isinstance(stmt.value.func, A.Ident)
@@ -3768,7 +3818,7 @@ class CCodeGen:
             self._scopes[-1][stmt.pattern.name] = new_var
             decl = self._local_decl(c_type, c_name)
             return [f"{indent}{decl} = {{ {rendered} }};"]
-        owned_string = concat_string or owned_ret_call
+        owned_string = concat_string or owned_ret_call or format_macro_string
         owned_vec = owned_vec_call
         decl_type = "char *" if owned_string else c_type
         gen_elem = None
@@ -4725,6 +4775,8 @@ class CCodeGen:
         if isinstance(node, A.MacroCall):
             if node.path == "asm":
                 return self._asm(node)
+            if node.path == "format":
+                return self._format_macro(node)
             raise C99UnsupportedError(f"`{node.path}!` macro", node.line)
         if isinstance(node, A.MethodCall):
             return self._method_call(node)
@@ -4913,6 +4965,10 @@ class CCodeGen:
             return rendered
         if receiver_type == STRING_C_TYPE:
             if node.method == "to_string" and not node.args:
+                return receiver
+            if node.method == "as_bytes" and not node.args:
+                return receiver
+            if node.method == "clone" and not node.args:
                 return receiver
             if node.method == "len" and not node.args:
                 return f"strlen({receiver})"
@@ -5127,6 +5183,10 @@ class CCodeGen:
 
     def _vec_index(self, node: A.Index) -> str:
         receiver_type = self._infer(node.receiver)
+        if receiver_type == STRING_C_TYPE:
+            receiver = self._expr(node.receiver)
+            idx = self._expr(node.index)
+            return f"((long long)(unsigned char)({receiver}[{idx}]))"
         if self._is_array_type(receiver_type):
             length = self._array_length_of(receiver_type)
             receiver = self._expr(node.receiver)
@@ -5229,6 +5289,72 @@ class CCodeGen:
         fields = self._structs[name]
         inits = ", ".join(f".f{i} = {e}" for i, e in enumerate(elems))
         return f"(({ct}){{ {inits} }})"
+
+    def _format_macro(self, node: A.MacroCall) -> str:
+        if not node.args or not isinstance(node.args[0], A.LitStr):
+            raise C99UnsupportedError("`format!` with a non-literal format string", node.line)
+        template = node.args[0].value
+        args = node.args[1:]
+        # Escape percent signs so snprintf treats them as literals.
+        template = template.replace("%", "%%")
+        specifiers: list[str] = []
+        for arg in args:
+            ct = self._infer(arg)
+            if ct == "long long" or ct in SCALAR_C_TYPES.values():
+                if ct == "double" or ct == "float":
+                    specifiers.append("%g")
+                elif ct == "_Bool":
+                    specifiers.append("%d")
+                else:
+                    specifiers.append("%lld")
+            elif ct == STRING_C_TYPE:
+                specifiers.append("%s")
+            else:
+                raise C99UnsupportedError(
+                    f"`format!` argument of unsupported type `{ct}`", node.line
+                )
+        parts = template.split("{}")
+        if len(parts) - 1 != len(specifiers):
+            raise C99UnsupportedError(
+                "`format!` placeholder/argument count mismatch", node.line
+            )
+        fmt_parts: list[str] = []
+        for i, part in enumerate(parts):
+            fmt_parts.append(part)
+            if i < len(specifiers):
+                fmt_parts.append(specifiers[i])
+        c_fmt = "".join(fmt_parts)
+        self._counter += 1
+        tmp = f"_fmt{self._counter}"
+        # Owned string arguments (e.g. pad2 results) are evaluated into
+        # temporaries and freed after use, so they do not leak.
+        owned_temps: list[tuple[str, str]] = []
+        rendered_args: list[str] = []
+        for i, arg in enumerate(args):
+            expr = self._expr(arg)
+            if self._node_allocates_string(arg):
+                tname = f"_fa{self._counter}_{i}"
+                owned_temps.append((tname, expr))
+                rendered_args.append(tname)
+            else:
+                rendered_args.append(expr)
+        args_str = (", " + ", ".join(rendered_args)) if rendered_args else ""
+        # Correctly sized allocation: measure first, then allocate exactly.
+        # Returned buffer is owned by the caller (freed at scope exit when bound
+        # to a `let`).
+        decls = "".join(f"char *{t} = {e}; " for t, e in owned_temps)
+        frees = "".join(f"free({t}); " for t, _ in owned_temps)
+        return (
+            f"({{ "
+            f"{decls}"
+            f"int {tmp}_n = snprintf(NULL, 0, {_c_string_literal(c_fmt)}{args_str}); "
+            f"if ({tmp}_n < 0) {tmp}_n = 0; "
+            f"char *{tmp} = (char *)malloc((size_t){tmp}_n + 1); "
+            f"snprintf({tmp}, (size_t){tmp}_n + 1, {_c_string_literal(c_fmt)}{args_str}); "
+            f"{frees}"
+            f"{tmp}; "
+            f"}})"
+        )
 
     def _field(self, node: A.Field) -> str:
         receiver_type = self._infer(node.receiver)
@@ -5995,7 +6121,10 @@ class CCodeGen:
                         f"parameter of `{name}`",
                         arg.line,
                     )
-                if var is not None and var.c_type in SCALAR_C_TYPES.values():
+                if var is not None and (
+                    var.c_type in SCALAR_C_TYPES.values()
+                    or var.c_type == STRING_C_TYPE
+                ):
                     if not isinstance(arg, A.Unary):
                         raise C99UnsupportedError(
                             f"passing `{target.name}` by move to the borrowed "
@@ -6095,6 +6224,10 @@ class CCodeGen:
             if result_ct is not None and result_ct in self._results:
                 return self._results[result_ct][0]
             return None
+        if isinstance(node, A.MacroCall):
+            if node.path == "format":
+                return STRING_C_TYPE
+            return None
         if isinstance(node, A.Yield):
             return C_TYPES["i64"]
         if (
@@ -6118,6 +6251,14 @@ class CCodeGen:
         if isinstance(node, A.MethodCall):
             if node.method == "to_string" and not node.args:
                 return STRING_C_TYPE
+            if node.method == "as_bytes" and not node.args:
+                recv = self._infer(node.receiver)
+                if recv == STRING_C_TYPE:
+                    return STRING_C_TYPE
+            if node.method == "clone" and not node.args:
+                recv = self._infer(node.receiver)
+                if recv == STRING_C_TYPE:
+                    return STRING_C_TYPE
             receiver_type = self._infer(node.receiver)
             container = self._container_of(receiver_type)
             if container is not None:
