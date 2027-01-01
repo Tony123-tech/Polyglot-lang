@@ -134,7 +134,18 @@ pub fn url_decode(text: String) -> String {
 }
 
 pub fn url_parse_query(query: String) -> Vec<Vec<String>> {
-    let pairs = query.split("&");
+    let chars = query.chars();
+    let mut q = query;
+    if chars.len() > 0 && chars[0] == '?' {
+        let mut parts: Vec<String> = Vec::new();
+        let mut i = 1;
+        while i < chars.len() {
+            parts.push(chars[i].to_string());
+            i = i + 1;
+        }
+        q = parts.join("".to_string());
+    }
+    let pairs = q.split("&");
     let mut out: Vec<Vec<String>> = Vec::new();
     for pair in pairs {
         if pair.is_empty() { continue; }

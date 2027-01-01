@@ -14,8 +14,14 @@ pub struct NdArray {
 
 impl NdArray {
     fn zeros(rows: usize, cols: usize) -> NdArray {
+        let total: usize = if rows == 0 || cols == 0 {
+            0
+        } else if rows > 18446744073709551615 / cols {
+            0
+        } else {
+            rows * cols
+        };
         let mut data: Vec<f64> = [].to_vec();
-        let total = rows * cols;
         let mut i = 0;
         while i < total {
             data.push(0.0);
@@ -47,7 +53,14 @@ impl NdArray {
     }
 
     fn from_vec(values: Vec<f64>, rows: usize, cols: usize) -> Result<NdArray, String> {
-        if values.len() != rows * cols {
+        let total: usize = if rows == 0 || cols == 0 {
+            0
+        } else if rows > 18446744073709551615 / cols {
+            return Err("from_vec: dimensions overflow".to_string());
+        } else {
+            rows * cols
+        };
+        if values.len() != total {
             return Err("from_vec: data length does not match shape".to_string());
         }
         Ok(NdArray { data: values, rows: rows, cols: cols })
