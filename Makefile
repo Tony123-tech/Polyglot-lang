@@ -33,7 +33,7 @@ ARTIFACTS ?= .artifacts
         smoke fuzz fuzz-sanity fuzz-fast fuzz-deep fuzz-deep-layered fuzz-diff fuzz-campaign \
         fuzz-explore fuzz-baseline fuzz-state fuzz-check fuzz-triage ffi-export \
         fuzz-backends fuzz-backends-list \
-        bugfix-lint
+        bugfix-lint audit
 
 help:
 	@echo "make core         front end + analysis only (no Rust, no Zig)"
@@ -327,6 +327,9 @@ finish:
 	$(PYTHON) tools/finish.py
 
 # Build output only. Safe to run at any time: nothing here is source.
+audit:
+	$(PYTHON) tools/auto_audit_fix.py --dry-run
+
 clean:
 	rm -rf $(BUILD)
 

@@ -18,6 +18,7 @@ import ast
 import asyncio
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import signal
 import subprocess
 import sys
 import time
+import tokenize
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -38,7 +40,6 @@ CACHE_FILE = BUILD / "reports" / "auto_audit_cache.json"
 JSONL_LOG = BUILD / "reports" / "audit_daemon.jsonl"
 TEXT_LOG = BUILD / "reports" / "auto_audit_evolution.log"
 TEXT_LOG_325 = BUILD / "reports" / "auto_audit_evolution_325.log"
-REGRESSION_DIR = ROOT / "regression"
 
 EXCLUDE_DIRS = {".venv", ".git", "build", "__pycache__", ".pytest_cache", "node_modules"}
 
@@ -107,7 +108,6 @@ STATE = AuditState()
 
 def _ensure_dirs() -> None:
     REPORTS.mkdir(parents=True, exist_ok=True)
-    REGRESSION_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def log_text(msg: str) -> None:
@@ -329,8 +329,44 @@ def rule_ast_index_base(path: Path) -> list[Finding]:
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
-    except Exception:
+    except (OSError, UnicodeDecodeError):
         return ""
+
+
+def _code_lines(path: Path) -> list[str]:
+    """Lines with comments and string literals blanked out.
+
+    Rules that look for operators or identifiers must not fire on prose in
+    docstrings or on generated code inside string literals. Python strings and
+    comments are blanked via ``tokenize``; poly comments and strings use the
+    line-level scanner below.
+    """
+    text = _read(path)
+    if path.suffix != ".py":
+        out: list[str] = []
+        for line in text.splitlines():
+            line = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+            cut = line.find("//")
+            out.append(line[:cut] if cut >= 0 else line)
+        return out
+    lines = text.splitlines()
+    if not lines:
+        return []
+    masked = [list(line) for line in lines]
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type not in (tokenize.STRING, tokenize.COMMENT):
+                continue
+            (sr, sc), (er, ec) = tok.start, tok.end
+            for row_no in range(sr, min(er, len(masked)) + 1):
+                row = masked[row_no - 1]
+                start = sc if row_no == sr else 0
+                end = ec if row_no == er else len(row)
+                for col in range(start, min(end, len(row))):
+                    row[col] = " "
+    except (tokenize.TokenError, IndentationError):
+        return [re.sub(r'"(?:\\.|[^"\\])*"', '""', line) for line in lines]
+    return ["".join(row) for row in masked]
 
 
 def rule_poly_unchecked_unwrap(path: Path) -> list[Finding]:
@@ -355,16 +391,33 @@ def rule_poly_redundant_clone(path: Path) -> list[Finding]:
 
 
 def rule_poly_unchecked_arith(path: Path) -> list[Finding]:
+    """Flag arithmetic on values that may overflow.
+
+    Loop counters and index `+ 1` idioms are excluded: they are bounded by the
+    container they walk and flagging every `i + 1` buried the real candidates.
+    """
     out: list[Finding] = []
-    text = _read(path)
-    # heuristic: arithmetic operators not wrapped in checked_/wrapping_/saturating_
-    for i, line in enumerate(text.splitlines(), 1):
-        if re.search(r"\b\w+\s*[\+\-\*]\s*\w+\b", line) and "checked_" not in line and "wrapping_" not in line and "saturating_" not in line:
-            # only flag in fn bodies (rough)
-            if "fn " in text or True:
-                # reduce noise: require assignment or return context
-                if "=" in line or "return" in line:
-                    out.append(Finding("POLY-UNCHECKED-ARITH", str(path.relative_to(ROOT)), i, 0, i, 0, "unchecked integer arithmetic (consider checked_/wrapping_/saturating_)"))
+    for i, line in enumerate(_code_lines(path), 1):
+        if re.search(r"[+\-]\s*1\b", line):
+            continue
+        if "checked_" in line or "wrapping_" in line or "saturating_" in line:
+            continue
+        if "==" in line:
+            continue
+        if re.search(r"\b\w+\s*[+\-\*]\s*\w+\b", line) and (
+            "=" in line or "return" in line
+        ):
+            out.append(
+                Finding(
+                    "POLY-UNCHECKED-ARITH",
+                    str(path.relative_to(ROOT)),
+                    i,
+                    0,
+                    i,
+                    0,
+                    "unchecked integer arithmetic (consider checked_/wrapping_/saturating_)",
+                )
+            )
     return out
 
 
@@ -590,6 +643,18 @@ def audit_file(path: Path) -> list[Finding]:
     if path.suffix == ".poly":
         return audit_poly_file(path)
     return []
+
+
+def _known_rule_names() -> list[str]:
+    """Collect every rule code passed to Finding(...) in this module."""
+    src = Path(__file__).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Finding":
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                names.add(node.args[0].value)
+    return sorted(names)
 
 
 def _all_target_files(staged_only: bool = False) -> list[Path]:
@@ -842,8 +907,10 @@ def route_fuzz_divergences(fuzz_cases: int) -> None:
     res = run_cmd([PYTHON, "tools/fast_fuzz.py", "--cases", str(fuzz_cases), "--seconds", "5"], timeout=120)
     # if output mentions divergence, dump to regression
     if "diverg" in (res.stdout + res.stderr).lower() or "mismatch" in (res.stdout + res.stderr).lower():
-        (REGRESSION_DIR / f"fuzz_divergence_{int(time.time())}.log").write_text(res.stdout + "\n" + res.stderr, encoding="utf-8")
-        log_text("routed fuzz divergence to regression/")
+        (REPORTS / f"fuzz_divergence_{int(time.time())}.log").write_text(
+            res.stdout + "\n" + res.stderr, encoding="utf-8"
+        )
+        log_text("routed fuzz divergence to build/reports/")
 
 
 # ---------- minimization (delta debugging) ----------
@@ -875,24 +942,6 @@ def ddmin(items: list, test_fn: Callable[[list], bool]) -> list:
         else:
             continue
     return current
-
-
-# ---------- bug index draft ----------
-
-
-def write_bug_index_draft(finding: Finding) -> None:
-    draft = REGRESSION_DIR / f"bug_draft_{finding.fingerprint}.md"
-    draft.write_text(
-        f"<!-- BUG: {finding.fingerprint} -->\n"
-        f"- Area: auto-audit\n"
-        f"- Symptom: {finding.message}\n"
-        f"- Root: TBD\n"
-        f"- Fixed: no\n"
-        f"- Note-section: auto-audit\n"
-        f"- Gen-template: none\n"
-        f"<!-- END BUG -->\n",
-        encoding="utf-8",
-    )
 
 
 # ---------- throttling ----------
@@ -966,6 +1015,10 @@ def main() -> int:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--only", type=str, default="", help="comma-separated rule names to keep")
     parser.add_argument("--dry-run", action="store_true", help="do not write cache or bug-index drafts")
+    parser.add_argument("--list-rules", action="store_true", help="print all rule names and exit")
+    parser.add_argument("--summary", action="store_true", help="print finding counts per rule")
+    parser.add_argument("--json", type=str, default="", help="write findings to a JSON file")
+    parser.add_argument("--diff", type=str, default="", help="compare against a previous --json file; show new findings only")
     args = parser.parse_args()
 
     _append_log_header()
@@ -973,6 +1026,19 @@ def main() -> int:
 
     if args.self_test:
         return run_self_tests()
+
+    if args.list_rules:
+        for name in _known_rule_names():
+            print(name)
+        return 0
+
+    only_rules = set(x.strip() for x in args.only.split(",") if x.strip()) or None
+    if only_rules:
+        known = set(_known_rule_names())
+        unknown = sorted(only_rules - known)
+        if unknown:
+            print("unknown rule(s): " + ", ".join(unknown), file=sys.stderr)
+            return 2
 
     if args.loop and args.fix:
         if not acquire_lock():
@@ -1003,14 +1069,33 @@ def main() -> int:
             periodic_cleanup()
             if args.loop:
                 route_fuzz_divergences(args.fuzz_cases)
-            only_rules = set(x.strip() for x in args.only.split(",") if x.strip()) or None
             findings = audit_once(staged_only=args.staged_only, only_rules=only_rules, dry_run=args.dry_run)
             log_text(f"cycle {STATE.cycles}: {len(findings)} new findings")
             for f in findings:
                 log_text("  " + f.render())
                 log_jsonl({"event": "finding", **asdict(f)})
-                if not args.dry_run:
-                    write_bug_index_draft(f)
+            if args.summary:
+                counts: dict[str, int] = {}
+                for f in findings:
+                    counts[f.rule] = counts.get(f.rule, 0) + 1
+                for rule in sorted(counts):
+                    print(f"{rule}: {counts[rule]}")
+            prev_fps: set[str] = set()
+            if args.diff and Path(args.diff).exists():
+                try:
+                    prev = json.loads(Path(args.diff).read_text(encoding="utf-8"))
+                    prev_fps = {item.get("fingerprint", "") for item in prev}
+                except Exception as exc:
+                    log_text(f"diff load error: {exc}")
+            if args.diff:
+                new = [f for f in findings if f.fingerprint not in prev_fps]
+                print(f"new findings: {len(new)}")
+                for f in new:
+                    print("  " + f.render())
+            if args.json:
+                Path(args.json).write_text(
+                    json.dumps([asdict(f) for f in findings], indent=2), encoding="utf-8"
+                )
             apply_fixes(findings, args.fix and not args.dry_run)
             if not args.loop:
                 break
@@ -1116,12 +1201,20 @@ def rule_smt_boundary(path):
 
 def rule_div_zero_path(path):
     out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if "/" in line and "//" not in line:
-            m = re.search(r"/\s*(\w+)", line)
-            if m and "if" not in line and "!= 0" not in line and "!=0" not in line:
+    for i, line in enumerate(_code_lines(path), 1):
+        if "!= 0" in line or "!=0" in line or "== 0" in line or "==0" in line:
+            continue
+        for match in re.finditer(r"(?<![/*])/(?![/*])", line):
+            before = line[: match.start()].rstrip()
+            after = line[match.end() :].lstrip()
+            if not before or not after:
+                continue
+            left_ok = before[-1].isalnum() or before[-1] in ")]"
+            right_ok = after[0].isalnum() or after[0] in "(["
+            # A numeric divisor other than 0 is not a zero-division risk.
+            if left_ok and right_ok and not after[0].isdigit():
                 out.append(Finding("DIV-ZERO-PATH", str(path.relative_to(ROOT)), i, 0, i, 0, "division without zero guard"))
+                break
     return out
 
 
@@ -1158,13 +1251,22 @@ def rule_recursion_depth(path):
     return out
 
 
+_COPY_CHEAP_TYPES = {
+    "String", "Vec", "Option", "Result", "Self", "HashMap", "HashSet", "Box", "PathBuf"
+}
+
+
 def rule_large_struct_copy(path):
     out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if re.search(r"fn\s+\w+\([^)]*\w+:\s*\w+[^)]*\)", line) and "Box" not in line and "&" not in line:
-            if re.search(r":\s*[A-Z]\w+", line):
+    for i, line in enumerate(_code_lines(path), 1):
+        if not re.search(r"fn\s+\w+\([^)]*\w+:\s*\w+[^)]*\)", line):
+            continue
+        if "Box" in line or "&" in line:
+            continue
+        for match in re.finditer(r":\s*([A-Z]\w+)", line):
+            if match.group(1) not in _COPY_CHEAP_TYPES:
                 out.append(Finding("LARGE-STRUCT-COPY", str(path.relative_to(ROOT)), i, 0, i, 0, "struct passed by value; consider reference"))
+                break
     return out
 
 
@@ -1201,15 +1303,18 @@ def rule_broad_scope(path):
 
 def rule_unnecessary_let_mut(path):
     out = []
-    text = _read(path)
-    lines = text.splitlines()
+    lines = _code_lines(path)
     for i, line in enumerate(lines, 1):
-        m = re.search(r"let\s+mut\s+(\w+)", line)
-        if m:
-            var = m.group(1)
-            rest = "\n".join(lines[i:])
-            if not re.search(r"\b" + re.escape(var) + r"\s*=\s*", rest):
-                out.append(Finding("UNNECESSARY-MUT", str(path.relative_to(ROOT)), i, 0, i, 0, "let mut %s never reassigned" % var))
+        m = re.search(r"\blet\s+mut\s+(\w+)", line)
+        if not m:
+            continue
+        var = m.group(1)
+        rest = "\n".join(lines[i:])
+        reassigned = re.search(
+            r"\b" + re.escape(var) + r"\s*(?:\+|-|\*|/)?=\s*", rest
+        )
+        if not reassigned:
+            out.append(Finding("UNNECESSARY-MUT", str(path.relative_to(ROOT)), i, 0, i, 0, "let mut %s never reassigned" % var))
     return out
 
 
@@ -1559,9 +1664,10 @@ def rule_closure_mut_capture(path):
 
 def rule_comprehension_lowering(path):
     out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if "[" in line and "for " in line and "in " in line:
+    if path.suffix != ".poly":
+        return out
+    for i, line in enumerate(_code_lines(path), 1):
+        if re.search(r"\[[^\]\n]*\bfor\b[^\]\n]*\bin\b[^\]\n]*\]", line):
             out.append(Finding("COMPREHENSION", str(path.relative_to(ROOT)), i, 0, i, 0, "comprehension lowering check"))
     return out
 
@@ -1788,7 +1894,27 @@ def clone_detection(path):
         s = line.strip()
         if not s or len(s) <= 30:
             continue
-        if s.startswith(("import ", "from ", "#", "def ", "class ", "@")):
+        if s.startswith(
+            (
+                "import ",
+                "from ",
+                "#",
+                "def ",
+                "class ",
+                "@",
+                "if ",
+                "elif ",
+                "for ",
+                "while ",
+                "return ",
+                "with ",
+                "try:",
+                "except",
+                "else:",
+                "match ",
+                "case ",
+            )
+        ):
             continue
         if s in ("pass", "return", "else:", "try:", "except:"):
             continue
@@ -1828,8 +1954,9 @@ def complexity_guard(path):
 
 def magic_number_extractor(path):
     out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
+    for i, line in enumerate(_code_lines(path), 1):
+        if re.search(r"0[xXbBoO][0-9a-fA-F_]+", line):
+            continue
         if re.search(r"\b\d{3,}\b", line) and "=" in line:
             out.append(Finding("MAGIC-NUMBER", str(path.relative_to(ROOT)), i, 0, i, 0, "magic number; extract constant"))
     return out
@@ -1846,9 +1973,8 @@ def boolean_trap_detector(path):
 
 def panic_to_result_migrator(path):
     out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if "panic!" in line or "unwrap()" in line:
+    for i, line in enumerate(_code_lines(path), 1):
+        if re.search(r"panic!|\.unwrap\(\)", line):
             out.append(Finding("PANIC-TO-RESULT", str(path.relative_to(ROOT)), i, 0, i, 0, "panic/unwrap; consider Result"))
     return out
 
@@ -1910,11 +2036,25 @@ def redundant_paren_cast_cleanup(path):
 
 def duplicate_branch_merger(path):
     out = []
+    rel = str(path.relative_to(ROOT))
     text = _read(path)
-    # detect identical if/else branches
-    for i, line in enumerate(text.splitlines(), 1):
-        if "else" in line:
-            out.append(Finding("DUP-BRANCH", str(path.relative_to(ROOT)), i, 0, i, 0, "check for duplicate branches"))
+    if path.suffix == ".py":
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return out
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.If) or not node.orelse:
+                continue
+            body = ast.dump(ast.Module(body=node.body, type_ignores=[]))
+            other = ast.dump(ast.Module(body=node.orelse, type_ignores=[]))
+            if body == other:
+                out.append(Finding("DUP-BRANCH", rel, node.lineno, 0, node.lineno, 0, "if/else branches are identical"))
+        return out
+    for i, line in enumerate(_code_lines(path), 1):
+        m = re.search(r"\bif\b[^{]*\{([^{}]*)\}\s*else\s*\{([^{}]*)\}", line)
+        if m and m.group(1).strip() and m.group(1).strip() == m.group(2).strip():
+            out.append(Finding("DUP-BRANCH", rel, i, 0, i, 0, "if/else branches are identical"))
     return out
 
 
@@ -1929,10 +2069,11 @@ def empty_else_match_cleanup(path):
 
 def unused_mut_param_demotion(path):
     out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        m = re.search(r"mut\s+(\w+):", line) or re.search(r"mut\s+(\w+)\)", line)
-        if m:
+    for i, line in enumerate(_code_lines(path), 1):
+        if "let " in line or not re.search(r"\b(?:fn|def)\b", line):
+            continue
+        m = re.search(r"\bmut\s+(\w+)\s*:", line)
+        if m and m.group(1) != "self":
             out.append(Finding("UNUSED-MUT-PARAM", str(path.relative_to(ROOT)), i, 0, i, 0, "possibly unused mut param"))
     return out
 

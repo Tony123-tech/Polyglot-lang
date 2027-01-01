@@ -168,6 +168,9 @@ page claims only what the exporter writes.
   have caught it (`make corner-cases`).
 - [bench/README.md](bench/README.md) — the four benchmark workloads, what each
   measures, and why the checksum matters more than the timing.
+- `tools/auto_audit_fix.py` — the static audit daemon. Run `make audit` for a
+  dry run, `--list-rules` for rule names, `--only RULE,...` to filter, and
+  `--summary`/`--json`/`--diff` for counts and comparisons.
 - [docs/error-codes.md](docs/error-codes.md) — `E001`–`E019` with meanings and SPEC clauses.
 - [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) — the experimental
   Region-GC model: two regions, one placement rule, the negative cases it must
