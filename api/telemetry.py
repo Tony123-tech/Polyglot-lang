@@ -258,7 +258,12 @@ def _ensure_hotpatch_bridge() -> None:
         return
     try:
         _hotpatch_unsubscribe = subscribe(_hotpatch_bridge)
-    except (RuntimeError, OSError, ValueError, TypeError):  # pragma: no cover - runtime bus is optional
+    except (
+        RuntimeError,
+        OSError,
+        ValueError,
+        TypeError,
+    ):  # pragma: no cover - runtime bus is optional
         _hotpatch_unsubscribe = None
 
 

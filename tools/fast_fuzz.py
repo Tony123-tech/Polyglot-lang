@@ -1284,8 +1284,7 @@ def save_bytecode_ledger(report: Report, path: Path | None = None) -> str:
     path = ledger.save()
     covered = len(ledger.hits & set(TARGETS))
     return (
-        f"bytecode coverage: {covered}/{len(TARGETS)} labels reached "
-        f"(saved to {path})"
+        f"bytecode coverage: {covered}/{len(TARGETS)} labels reached (saved to {path})"
     )
 
 

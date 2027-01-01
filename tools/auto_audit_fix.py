@@ -642,9 +642,7 @@ def rule_poly_redundant_clone_str(path: Path) -> list[Finding]:
     out: list[Finding] = []
     text = _read(path)
     for i, line in enumerate(text.splitlines(), 1):
-        if _RE_CLONE_ANY.search(line) and re.search(
-            r"String|HashMap|HashSet", line
-        ):
+        if _RE_CLONE_ANY.search(line) and re.search(r"String|HashMap|HashSet", line):
             out.append(
                 Finding(
                     "POLY-REDUNDANT-CLONE",
