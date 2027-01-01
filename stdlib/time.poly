@@ -407,18 +407,18 @@ impl DateTime {
         if len - idx < 20 {
             return Err(TimeError::InvalidFormat);
         }
-        let year = parse_digits(&input, idx, 4)? * year_sign;
+        let year = parse_digits(input.clone(), idx, 4)? * year_sign;
         if byte_at(&input, idx + 4) != 45 || byte_at(&input, idx + 7) != 45 || byte_at(&input, idx + 10) != 84 {
             return Err(TimeError::InvalidFormat);
         }
         if byte_at(&input, idx + 13) != 58 || byte_at(&input, idx + 16) != 58 {
             return Err(TimeError::InvalidFormat);
         }
-        let month = parse_digits(&input, idx + 5, 2)?;
-        let day = parse_digits(&input, idx + 8, 2)?;
-        let hour = parse_digits(&input, idx + 11, 2)?;
-        let minute = parse_digits(&input, idx + 14, 2)?;
-        let second = parse_digits(&input, idx + 17, 2)?;
+        let month = parse_digits(input.clone(), idx + 5, 2)?;
+        let day = parse_digits(input.clone(), idx + 8, 2)?;
+        let hour = parse_digits(input.clone(), idx + 11, 2)?;
+        let minute = parse_digits(input.clone(), idx + 14, 2)?;
+        let second = parse_digits(input.clone(), idx + 17, 2)?;
 
         let mut pos = idx + 19;
         let mut millis: i64 = 0;
@@ -452,8 +452,8 @@ impl DateTime {
             if pos + 6 != len || byte_at(&input, pos + 3) != 58 {
                 return Err(TimeError::InvalidFormat);
             }
-            let off_h = parse_digits(&input, pos + 1, 2)?;
-            let off_m = parse_digits(&input, pos + 4, 2)?;
+            let off_h = parse_digits(input.clone(), pos + 1, 2)?;
+            let off_m = parse_digits(input.clone(), pos + 4, 2)?;
             if off_m > 59 {
                 return Err(TimeError::InvalidOffset);
             }
@@ -495,11 +495,11 @@ fn is_ascii_digit(b: i64) -> bool {
     b >= 48 && b <= 57
 }
 
-fn parse_digits(s: &String, start: i64, count: i64) -> Result<i64, TimeError> {
+pub fn parse_digits(s: String, start: i64, count: i64) -> Result<i64, TimeError> {
     let mut val: i64 = 0;
     let mut i: i64 = 0;
     while i < count {
-        let b = byte_at(s, start + i);
+        let b = byte_at(&s, start + i);
         if !is_ascii_digit(b) {
             return Err(TimeError::InvalidFormat);
         }
