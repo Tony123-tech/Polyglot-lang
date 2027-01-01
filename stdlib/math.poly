@@ -377,14 +377,13 @@ pub fn leading_zeros_i64(x: i64) -> i64 {
     if x == 0 { return 64; }
     let mut v = x;
     if v < 0 { v = 0 - v; }
-    // find highest set bit via doubling
-    let mut hi = 1;
-    let mut lz = 63;
-    while hi <= v && lz > 0 {
-        hi = hi * 2;
-        lz = lz - 1;
+    let mut bits = 0;
+    let mut t = v;
+    while t > 0 {
+        bits = bits + 1;
+        t = t / 2;
     }
-    if v == 0 { 64 } else { lz }
+    64 - bits
 }
 
 pub fn log10_f64(x: f64) -> f64 {
