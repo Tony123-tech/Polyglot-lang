@@ -293,7 +293,7 @@ Pinned by `tests/test_stdlib_builtins.py`.
 
 ## std:time on C99 remaining gaps
 
-- **C99 `?` operator**: The C99 backend has no `?` (try) operator support. std:time functions that use `?` (`elapsed`, `now_utc`, `parse_iso` via `?`, `checked_add_duration` callers, `elapsed_ms`/`elapsed_duration`) are skipped with the "`?` operator" diagnostic. Implementing `?` requires statement-level early-return propagation through expression codegen; deferred as a larger framework task.
-- **C99 TypeTuple / civil parts**: `civil_parts` returns a tuple `(i64, i64, i64)`. C99 has no tuple type, so `year`, `month`, `day`, `hour`, `minute`, `second`, `to_iso_string`, `format_ymd_hms` (via civil_parts) are skipped with the "tuple type"/"field access on a non-struct" diagnostic. Deferred as a larger framework task.
+- **C99 `?` operator**: Implemented via GNU statement expressions (commit 704b1a6). Enabled: `elapsed`, `now_utc`, `elapsed_ms`, `elapsed_duration`. `parse_iso` remains blocked by `byte_at`/`as_bytes` support (String ref params and byte indexing).
+- **C99 TypeTuple / civil parts**: Implemented (commit f997c30). Enabled: `year`, `month`, `day`, `hour`, `minute`, `second`, `millisecond`, `weekday_mon0`, `weekday_sun0`, `civil_parts`. `to_iso_string` and `format_ymd_hms` remain blocked by `format!` macro support. `checked_add_duration` already supported.
 - **C99 supported**: clock/seam (`now_ms`, `now_ns`, `monotonic_ms`, `monotonic_ns`, `sleep_blocking_ms`), Duration checked constructors/arithmetic, `from_ymd_hms` (timestamp_ms), `checked_add_duration`, invalid-date handling.
 - **Zig**: full std:time support including civil helpers and ISO roundtrip.
