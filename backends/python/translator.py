@@ -237,7 +237,446 @@ if TYPE_CHECKING:
     from api.source_map import SourceMap
 
 
-from backends.python.translator_runtime import *
+from backends.python.translator_runtime import (
+    _SAFE_BUILTINS,
+    _FIXED_POINT,
+    _EFFECT_NODES,
+    _SKIP_FIELDS,
+    _has_effect,
+    _fixed_point_specs,
+    _sandbox_builtins,
+    TypeAssertionError,
+    _ConstEvalUnsupported,
+    _BINARY_FOLDERS,
+    _COMPARE_FOLDERS,
+    _eval_const_node,
+    _COLLECTION_ANNOTATIONS,
+    TypeErrorForBoundary,
+    TYPE_MAP,
+    _INT_TYPE_BITS,
+    _FLOAT_TYPE_NAMES,
+    _PRIMITIVE_NUMERIC_TYPES,
+    _MODULE_COUNTER,
+    MACRO_MAP,
+    RUNTIME_FAILURE_CODE,
+    RuntimeFailure,
+    _debug_argument_positions,
+    _strip_debug_specs,
+    _runtime_display,
+    _runtime_debug,
+    _runtime_panic,
+    _runtime_catch_unwind,
+    _runtime_drop,
+    _scope_drop,
+    _runtime_mem_forget,
+    _runtime_non_exhaustive_match,
+    _runtime_assert,
+    _runtime_assert_eq,
+    _runtime_assert_ne,
+    _runtime_at,
+    _runtime_at_mut,
+    _runtime_rust_len,
+    _runtime_rust_slice,
+    _runtime_vec_retain,
+    _runtime_vec_dedup,
+    _runtime_vec_dedup_by,
+    _DynValue,
+    _runtime_dyn,
+    _runtime_dyn_downcast,
+    _dyn_missing,
+    _runtime_vec_binary_search,
+    _runtime_vec_split_at,
+    _runtime_vec_is_sorted_by,
+    _runtime_vec_starts_with,
+    _runtime_vec_ends_with,
+    _runtime_vec_windows,
+    _runtime_vec_chunks,
+    _runtime_vec_chunks_exact,
+    _runtime_vec_drop_while,
+    _runtime_vec_each_cons,
+    _runtime_vec_each_slice,
+    _runtime_vec_chunk_while,
+    _runtime_vec_group_by,
+    _runtime_vec_tally,
+    _runtime_vec_interleave,
+    _runtime_chain_method,
+    _runtime_opt_chain,
+    _runtime_struct_with,
+    _runtime_vec_rchunks,
+    _runtime_vec_rchunks_exact,
+    _runtime_vec_concat,
+    _runtime_vec_swap_remove,
+    _runtime_vec_dedup_by_key,
+    _runtime_vec_is_sorted_by_key,
+    _runtime_vec_position,
+    _runtime_vec_any,
+    _runtime_vec_all,
+    _runtime_vec_min,
+    _runtime_vec_max,
+    _runtime_vec_sum,
+    _runtime_vec_product,
+    _runtime_vec_rev,
+    _runtime_vec_skip,
+    _runtime_vec_enumerate,
+    _runtime_vec_zip,
+    _runtime_vec_flatten,
+    _runtime_vec_chain,
+    _runtime_block_on,
+    _runtime_sleep_ms,
+    _runtime_spawn,
+    _runtime_select,
+    _runtime_timeout,
+    _runtime_yield_now,
+    _runtime_join,
+    _runtime_vec_count,
+    _runtime_vec_flat_map,
+    _runtime_vec_intersperse,
+    _runtime_vec_step_by,
+    _runtime_vec_split_first,
+    _runtime_vec_split_last,
+    _runtime_option_and,
+    _runtime_option_or,
+    _runtime_option_xor,
+    _runtime_filter,
+    _runtime_take_while,
+    _runtime_skip_while,
+    _runtime_collect,
+    _runtime_member_ref,
+    _runtime_vec_push,
+    _runtime_vec_pop,
+    _runtime_lookup,
+    _runtime_vec_get,
+    _runtime_vec_truncate,
+    _runtime_vec_rotate,
+    _runtime_vec_fill,
+    _runtime_vec_swap,
+    _runtime_vec_extend_from_slice,
+    _runtime_vec_resize,
+    _runtime_vec_split_off,
+    _runtime_vec_partition,
+    _runtime_vec_drain,
+    _runtime_vec_extract_if,
+    _runtime_vec_resize_with,
+    _runtime_vec_fill_with,
+    _runtime_vec_partition_point,
+    _runtime_vec_binary_search_by,
+    _runtime_vec_binary_search_by_key,
+    _runtime_vec_swap_with_slice,
+    _runtime_struct_rest,
+    _MapSlot,
+    _map_default_value,
+    _MapEntry,
+    _runtime_map_insert,
+    _runtime_map_get,
+    _runtime_map_get_mut,
+    _runtime_map_remove,
+    _runtime_map_retain,
+    _runtime_map_keys,
+    _runtime_map_values,
+    _runtime_map_iter_mut,
+    _runtime_map_values_mut,
+    _runtime_map_iter,
+    _runtime_map_drain,
+    _runtime_map_extend,
+    _runtime_map_get_key_value,
+    _runtime_map_remove_entry,
+    _runtime_map_entry,
+    _runtime_map_slot_set,
+    _runtime_map_slot_aug,
+    _runtime_cast,
+    _runtime_int_div,
+    _runtime_int_rem,
+    _runtime_string_repeat,
+    _runtime_string_find,
+    _runtime_string_rfind,
+    _runtime_string_strip,
+    _runtime_string_split_once,
+    _runtime_string_splitn,
+    _runtime_string_rsplit,
+    _runtime_string_matches,
+    _runtime_string_replacen,
+    _runtime_string_split_terminator,
+    _runtime_string_rsplit_terminator,
+    _runtime_string_lines,
+    _runtime_string_is_char_boundary,
+    _runtime_string_char_indices,
+    _runtime_string_trim_matches,
+    _runtime_string_trim_matches_side,
+    _runtime_string_to_ascii_lowercase,
+    _runtime_string_to_ascii_uppercase,
+    _index_window,
+    _runtime_string_slice,
+    _runtime_string_index_of,
+    _runtime_string_last_index_of,
+    _runtime_string_includes,
+    _runtime_string_char_at,
+    _runtime_string_pad,
+    _runtime_number_to_base,
+    _runtime_number_to_fixed,
+    _runtime_number_to_exponential,
+    _runtime_number_to_precision,
+    _runtime_number_sign,
+    _runtime_number_clamp,
+    _runtime_number_min,
+    _runtime_number_max,
+    _poly_slice,
+    _poly_index_of,
+    _poly_last_index_of,
+    _poly_includes,
+    _poly_at,
+    _poly_concat,
+    _poly_replace_all,
+    _poly_char_at,
+    _poly_pad,
+    _poly_lower,
+    _poly_upper,
+    _runtime_iter_take,
+    _runtime_iter_drop,
+    _runtime_iter_to_array,
+    _runtime_uri_encode_component,
+    _runtime_uri_decode_component,
+    _runtime_uri_encode,
+    _runtime_uri_decode,
+    _runtime_vec_at,
+    _runtime_vec_slice,
+    _runtime_vec_to_reversed,
+    _runtime_vec_to_sorted,
+    _runtime_vec_with_index,
+    _runtime_vec_join,
+    _runtime_vec_includes,
+    _runtime_vec_index_of,
+    _runtime_vec_last_index_of,
+    _runtime_vec_every,
+    _runtime_vec_find_last,
+    _runtime_vec_find_last_index,
+    _runtime_vec_reduce_right,
+    _string_char_index,
+    _string_range_bounds,
+    _runtime_string_replace_range,
+    _runtime_string_insert_str,
+    _runtime_string_insert,
+    _runtime_string_remove,
+    _runtime_string_truncate,
+    _runtime_string_split_at,
+    _runtime_string_split_off,
+    _runtime_string_retain,
+    _runtime_string_match_indices,
+    _runtime_string_split_inclusive,
+    _STRING_MUTATORS,
+    _STRING_VALUE_MUTATORS,
+    _runtime_parse,
+    _runtime_char_is_ascii_control,
+    _runtime_char_eq_ignore_ascii_case,
+    _runtime_char_is_ascii_hexdigit,
+    _runtime_char_is_control,
+    _runtime_char_len_utf16,
+    _runtime_char_len_utf8,
+    _runtime_char_is_ascii_punctuation,
+    _runtime_char_is_ascii_lowercase,
+    _runtime_char_is_ascii_uppercase,
+    _runtime_char_is_ascii_whitespace,
+    _runtime_char_is_ascii_alphanumeric,
+    _runtime_char_is_ascii_digit,
+    _runtime_char_is_ascii_alphabetic,
+    _runtime_char_to_digit,
+    _ResultErrSentinel,
+    _OptionNoneSentinel,
+    _hashset_new,
+    _raise,
+    _declares_field,
+    _runtime_print_text,
+    _builtin_format,
+    _builtin_print,
+    _fmt,
+    _seq_remove,
+    _f64_is_nan,
+    _f64_is_infinite,
+    _f64_is_finite,
+    _result_block,
+    _StaticBox,
+    _MutCell,
+    _BinaryHeap,
+    _OnceLock,
+    _OPTION_MEMBERS,
+    _option_member_names,
+    _OPTION_PASSTHROUGH_METHODS,
+    _OPTION_HELPER_METHODS,
+    _CONTAINER_TYPES,
+    _METHOD_REWRITES,
+    _HOST_TYPES,
+    _body_tries,
+    _body_yields,
+    _Option,
+    _ORDERED_FIELD_TYPES,
+    _SUPPORTED_DERIVES,
+    _COPY_FIELD_TYPES,
+    _UNION_FIELD_WIDTHS,
+    _VecDeque,
+    _LinkedList,
+    _frozenset_items,
+    _FrozenSet,
+    _bitset_items,
+    _BitSet,
+    _Result,
+    _host_lookup,
+    _FS_HELPERS,
+    _host_chr,
+    _TCP_RESPONSE_LIMIT,
+    _host_tcp_exchange,
+    _host_tls_exchange,
+    _TCP_HANDLES,
+    _TCP_NEXT_HANDLE,
+    _host_tcp_connect,
+    _host_tcp_send,
+    _host_tcp_recv,
+    _host_tcp_close,
+    _http_status_text,
+    _host_http_send,
+    _fs_result,
+    _host_fs_read_text,
+    _host_fs_write_text,
+    _host_fs_read_bytes,
+    _host_fs_write_bytes,
+    _host_fs_append_text,
+    _host_fs_exists,
+    _host_fs_remove,
+    _host_fs_create_dir,
+    _host_fs_metadata_size,
+    _host_fs_is_file,
+    _host_fs_is_dir,
+    _host_time_now_ms,
+    _host_time_now_ns,
+    _host_time_monotonic_ms,
+    _host_time_monotonic_ns,
+    _host_time_sleep_ms,
+    _SELENIUM_BROWSERS,
+    _SELENIUM_NEXT_HANDLE,
+    _SELENIUM_EXIT_CLEANUP_REGISTERED,
+    _SELENIUM_NETWORK_SCRIPT,
+    _selenium_trace,
+    _selenium_after_navigation,
+    _selenium_escape_field,
+    _selenium_close_remaining_browsers,
+    _selenium_register_exit_cleanup,
+    _selenium_error,
+    _selenium_import,
+    _selenium_options,
+    _selenium_driver,
+    _host_selenium_open,
+    _host_selenium_goto,
+    _selenium_wait_imports,
+    _selenium_store_elements,
+    _host_selenium_wait_css,
+    _host_selenium_query_all_css,
+    _selenium_browser_owning,
+    _host_selenium_query_all_css_in,
+    _selenium_element_or_error,
+    _selenium_is_stale,
+    _selenium_action_error,
+    _selenium_text_of,
+    _host_selenium_get_attr,
+    _host_selenium_execute_js,
+    _host_selenium_get_title,
+    _host_selenium_scroll_to,
+    _host_selenium_scroll_into_view,
+    _host_selenium_clear,
+    _host_selenium_wait_ready,
+    _selenium_element,
+    _selenium_element_error,
+    _host_selenium_click,
+    _host_selenium_send_keys,
+    _host_selenium_text,
+    _host_selenium_html,
+    _host_selenium_screenshot,
+    _host_selenium_quit,
+    _host_selenium_is_closed,
+    _host_selenium_quit_all,
+    _host_selenium_element_screenshot_to_file,
+    _host_selenium_execute_cdp,
+    _FS_HOST_FUNCTIONS,
+    _PythonEnumVariant,
+    _PhantomData,
+    _runtime_phantom_data,
+    _Strong,
+    _Cell,
+    _runtime_cell_new,
+    _runtime_strong_new,
+    _runtime_strong_count,
+    _runtime_clone,
+    _CellGuard,
+    _RefCell,
+    _UnsafeCell,
+    _UNINIT,
+    _MaybeUninit,
+    _runtime_maybe_uninit_new,
+    _ManuallyDrop,
+    _runtime_refcell_new,
+    _runtime_unsafecell_new,
+    _runtime_manual_new,
+    _MutRef,
+    _runtime_field_ref,
+    _runtime_index_ref,
+    _runtime_deref_store,
+    _ATOMIC_TYPES,
+    _Pin,
+    _runtime_pin_new,
+    _Ordering,
+    _Atomic,
+    _runtime_atomic_new,
+    _MutexGuard,
+    _Mutex,
+    _Condvar,
+    _RwLock,
+    _runtime_mutex_new,
+    _runtime_rwlock_new,
+    _runtime_condvar_new,
+    _FREED,
+    _RawPtr,
+    _runtime_ptr_alloc,
+    _runtime_ptr_read,
+    _runtime_ptr_write,
+    _LANE_ELEMS,
+    _lane_round,
+    _Lanes,
+    _LaneMask,
+    _runtime_lanes_splat,
+    _runtime_lanes_binop,
+    _runtime_lanes_cmp,
+    _runtime_mask_select,
+    _runtime_mask_any,
+    _runtime_mask_all,
+    _runtime_mask_count,
+    _runtime_ptr_free,
+    _Barrier,
+    _runtime_barrier_new,
+    _JoinHandle,
+    _runtime_thread_spawn,
+    _Sender,
+    _Receiver,
+    _runtime_channel_new,
+    _runtime_convert,
+    _runtime_type_name,
+    _runtime_deref,
+    _runtime_move,
+    _runtime_struct_copy,
+    _import_dataclass,
+    _import_enum,
+    _import_auto,
+    _RenameLoads,
+    _runtime_namespace,
+    _collect_mut_address_names,
+    _Json,
+    _json_native,
+    _json_dumps,
+    _json_parse,
+    _json_encode,
+    _ArrayBuffer,
+    _dataview_reader,
+    _dataview_writer,
+    _DataView,
+    _Error,
+    __all__,
+)
 
 class Translator:
     def __init__(self, *, strict_names: bool = False) -> None:
@@ -11820,259 +12259,6 @@ def compile_rust(program: Program) -> dict:
 def translate_rust(program: Program) -> ast.Module:
     """Translate a parsed Rust Program to a Python ast.Module (no exec)."""
     return Translator().translate_program(program)
-
-
-# ---- Batch D: JSON, byte buffers, builtin errors --------------------------
-
-
-class _Json:
-    """A decoded JSON value.
-
-    One class carries the seven JSON kinds, so `json::parse` has a concrete
-    type to return and every accessor is checked: asking a string node for
-    its keys raises instead of handing back the wrong shape.
-    """
-
-    __slots__ = ("_value", "kind")
-
-    def __init__(self, kind: str, value) -> None:
-        self.kind = kind
-        self._value = value
-
-    @staticmethod
-    def wrap(value) -> _Json:
-        if isinstance(value, _Json):
-            return value
-        if value is None:
-            return _Json("null", None)
-        if isinstance(value, bool):
-            return _Json("bool", value)
-        if isinstance(value, (int, float)):
-            return _Json("number", value)
-        if isinstance(value, str):
-            return _Json("string", value)
-        if isinstance(value, (list, tuple)):
-            return _Json("array", [_Json.wrap(item) for item in value])
-        if isinstance(value, dict):
-            return _Json(
-                "object",
-                {str(key): _Json.wrap(item) for key, item in value.items()},
-            )
-        raise TypeError(f"cannot hold {type(value).__name__} as JSON")
-
-    def unwrap(self):
-        if self.kind == "array":
-            return [item.unwrap() for item in self._value]
-        if self.kind == "object":
-            return {key: item.unwrap() for key, item in self._value.items()}
-        return self._value
-
-    def is_null(self) -> bool:
-        return self.kind == "null"
-
-    def is_bool(self) -> bool:
-        return self.kind == "bool"
-
-    def is_number(self) -> bool:
-        return self.kind == "number"
-
-    def is_string(self) -> bool:
-        return self.kind == "string"
-
-    def is_array(self) -> bool:
-        return self.kind == "array"
-
-    def is_object(self) -> bool:
-        return self.kind == "object"
-
-    def as_str(self) -> str:
-        if self.kind != "string":
-            return str(self._value)
-        return self._value
-
-    def as_bool(self) -> bool:
-        return bool(self._value)
-
-    def as_i64(self) -> int:
-        return int(self._value)
-
-    def as_f64(self) -> float:
-        return float(self._value)
-
-    def get(self, key):
-        if self.kind != "object" or str(key) not in self._value:
-            return _Option.none()
-        return _Option.some(self._value[str(key)])
-
-    def at(self, index):
-        if self.kind != "array":
-            return _Option.none()
-        slot = int(index)
-        if slot < 0:
-            slot += len(self._value)
-        if slot < 0 or slot >= len(self._value):
-            return _Option.none()
-        return _Option.some(self._value[slot])
-
-    def keys(self) -> list:
-        if self.kind != "object":
-            return []
-        return list(self._value.keys())
-
-    def __len__(self) -> int:
-        if self.kind in ("array", "object", "string"):
-            return len(self._value)
-        return 0
-
-    def __str__(self) -> str:
-        return _json_dumps(self.unwrap())
-
-    def __repr__(self) -> str:
-        return f"Json({self.__str__()})"
-
-
-def _json_native(value):
-    """Turn a host value into something `json.dumps` accepts."""
-    if isinstance(value, _Json):
-        return value.unwrap()
-    if isinstance(value, dict):
-        return {str(key): _json_native(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_native(item) for item in value]
-    if hasattr(value, "__dict__") and not isinstance(value, type):
-        return {
-            key: _json_native(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
-    return value
-
-
-def _json_dumps(value) -> str:
-    return json.dumps(_json_native(value), ensure_ascii=False)
-
-
-def _json_parse(text) -> _Result:
-    """`json::parse`: the decoded tree on success, the message on failure."""
-    try:
-        return _Result.from_ok(_Json.wrap(json.loads(str(text))))
-    except Exception as error:  # a bad document and a bad argument agree on Err
-        return _Result.from_err(str(error))
-
-
-def _json_encode(value) -> str:
-    """`json::stringify`: text for a Json node or any plain value."""
-    return _json_dumps(value)
-
-
-class _ArrayBuffer:
-    """A fixed-length byte buffer; indexes read and write single bytes."""
-
-    __slots__ = ("data",)
-
-    def __init__(self, length) -> None:
-        self.data = bytearray(int(length))
-
-    def byte_len(self) -> int:
-        return len(self.data)
-
-    def fill(self, value) -> None:
-        self.data[:] = bytes([int(value) & 0xFF]) * len(self.data)
-
-    def to_vec(self) -> list:
-        return list(self.data)
-
-    def __len__(self) -> int:
-        return len(self.data)
-
-    def __getitem__(self, index):
-        return self.data[int(index)]
-
-    def __setitem__(self, index, value) -> None:
-        self.data[int(index)] = int(value) & 0xFF
-
-    def __eq__(self, other) -> bool:
-        if isinstance(other, _ArrayBuffer):
-            return self.data == other.data
-        return NotImplemented
-
-
-def _dataview_reader(fmt: str):
-    def read(self, offset=0):
-        return struct.unpack_from("<" + fmt, self.buffer.data, int(offset))[0]
-
-    return read
-
-
-def _dataview_writer(fmt: str):
-    def write(self, offset, value) -> None:
-        struct.pack_into("<" + fmt, self.buffer.data, int(offset), value)
-
-    return write
-
-
-class _DataView:
-    """Little-endian reads and writes over an `ArrayBuffer`."""
-
-    __slots__ = ("buffer",)
-
-    def __init__(self, buffer) -> None:
-        if isinstance(buffer, _ArrayBuffer):
-            self.buffer = buffer
-        else:
-            self.buffer = _ArrayBuffer(int(buffer))
-
-    def byte_len(self) -> int:
-        return len(self.buffer.data)
-
-    get_u8 = _dataview_reader("B")
-    get_i8 = _dataview_reader("b")
-    get_u16 = _dataview_reader("H")
-    get_i16 = _dataview_reader("h")
-    get_u32 = _dataview_reader("I")
-    get_i32 = _dataview_reader("i")
-    get_u64 = _dataview_reader("Q")
-    get_i64 = _dataview_reader("q")
-    get_f32 = _dataview_reader("f")
-    get_f64 = _dataview_reader("d")
-
-    set_u8 = _dataview_writer("B")
-    set_i8 = _dataview_writer("b")
-    set_u16 = _dataview_writer("H")
-    set_i16 = _dataview_writer("h")
-    set_u32 = _dataview_writer("I")
-    set_i32 = _dataview_writer("i")
-    set_u64 = _dataview_writer("Q")
-    set_i64 = _dataview_writer("q")
-    set_f32 = _dataview_writer("f")
-    set_f64 = _dataview_writer("d")
-
-    def __len__(self) -> int:
-        return len(self.buffer.data)
-
-
-class _Error:
-    """A builtin error value: a name and a message, nothing thrown yet."""
-
-    __slots__ = ("_message", "kind")
-
-    def __init__(self, message="", kind="Error") -> None:
-        self.kind = kind
-        self._message = str(message)
-
-    def message(self) -> str:
-        return self._message
-
-    def name(self) -> str:
-        return self.kind
-
-    def to_string(self) -> str:
-        return f"{self.kind}: {self._message}"
-
-    def __str__(self) -> str:
-        return self.to_string()
-
-
 # -- selenium expansion host helpers (part 1) --
 def _host_selenium_back(handle):
     record = _SELENIUM_BROWSERS.get(int(handle))

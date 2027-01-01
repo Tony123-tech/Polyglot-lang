@@ -1,5 +1,4 @@
 from backends.python import translator as facade
-from backends.python.translator_runtime import *
 
 
 def test_facade_reexports_runtime_names():
