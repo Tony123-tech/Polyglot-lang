@@ -295,6 +295,6 @@ Pinned by `tests/test_stdlib_builtins.py`.
 
 - **C99 `?` operator**: Implemented via GNU statement expressions (`({ ... })`), which require gcc/clang. This is a portability limitation: the C99 lane will not build with strict ISO C compilers or MSVC. Enabled: `elapsed`, `now_utc`, `elapsed_ms`, `elapsed_duration`, `parse_iso`, `checked_add_duration`. `parse_iso` now supported after String ref param and `as_bytes` indexing support.
 - **C99 TypeTuple / civil parts**: Implemented (commit f997c30). Enabled: `year`, `month`, `day`, `hour`, `minute`, `second`, `millisecond`, `weekday_mon0`, `weekday_sun0`, `civil_parts`, `to_iso_string`, `format_ymd_hms`. `format!` macro now supported via snprintf into a malloc'd buffer.
-- **C99 `format!` macro**: Implemented via snprintf into a 4096-byte malloc'd buffer (portability/perf note: fixed buffer, small leak). Enables `to_iso_string` and `format_ymd_hms`.
+- **C99 `format!` macro**: Implemented via snprintf into a correctly sized malloc'd buffer. Returned String is owned by the caller and freed at scope exit; reassignment frees the previous value, so to_iso_string does not leak on repeated calls.
 - **C99 supported**: clock/seam (`now_ms`, `now_ns`, `monotonic_ms`, `monotonic_ns`, `sleep_blocking_ms`), Duration checked constructors/arithmetic, `from_ymd_hms` (timestamp_ms), `checked_add_duration`, invalid-date handling.
 - **Zig**: full std:time support including civil helpers and ISO roundtrip.
