@@ -290,3 +290,10 @@ Decisions are recorded in SPEC 7.2.9:
   host and I/O SPEC work.
 
 Pinned by `tests/test_stdlib_builtins.py`.
+
+## std:time on C99 remaining gaps
+
+- **C99 `?` operator**: The C99 backend has no `?` (try) operator support. std:time functions that use `?` (`elapsed`, `now_utc`, `parse_iso` via `?`, `checked_add_duration` callers, `elapsed_ms`/`elapsed_duration`) are skipped with the "`?` operator" diagnostic. Implementing `?` requires statement-level early-return propagation through expression codegen; deferred as a larger framework task.
+- **C99 TypeTuple / civil parts**: `civil_parts` returns a tuple `(i64, i64, i64)`. C99 has no tuple type, so `year`, `month`, `day`, `hour`, `minute`, `second`, `to_iso_string`, `format_ymd_hms` (via civil_parts) are skipped with the "tuple type"/"field access on a non-struct" diagnostic. Deferred as a larger framework task.
+- **C99 supported**: clock/seam (`now_ms`, `now_ns`, `monotonic_ms`, `monotonic_ns`, `sleep_blocking_ms`), Duration checked constructors/arithmetic, `from_ymd_hms` (timestamp_ms), `checked_add_duration`, invalid-date handling.
+- **Zig**: full std:time support including civil helpers and ISO roundtrip.
