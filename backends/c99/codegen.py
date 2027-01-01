@@ -349,7 +349,6 @@ _EXPR_LABELS = {
     "Range": "range expression",
     "MacroCall": "macro call",
     "Await": "`await`",
-    "Try": "`?` operator",
     "LitChar": "char literal",
     "OptionSome": "`Some`",
     "OptionNone": "`None`",
@@ -3199,8 +3198,6 @@ class CCodeGen:
         reason: C99UnsupportedError | None = None
         if self._fn_uses_i128(fn):
             reason = C99UnsupportedError("128-bit integer type", fn.line)
-        elif any(isinstance(n, A.Try) for n in _walk_ast(fn.body)):
-            reason = C99UnsupportedError("`?` operator", fn.line)
         else:
             node = self._unsupported_type_node(fn)
             if node is not None:
@@ -4725,6 +4722,8 @@ class CCodeGen:
         if isinstance(node, A.Closure):
             spec = self._analyze_closure(node)
             return self._closure_initializer(spec)
+        if isinstance(node, A.Try):
+            return self._try_expr(node)
         named = _EXPR_LABELS.get(type(node).__name__)
         if named is not None:
             raise C99UnsupportedError(named, node.line)
@@ -5527,6 +5526,28 @@ class CCodeGen:
         arg = self._expr(node.value)
         return f"({struct}){{ {struct}_err, {{ .err = {arg} }} }}"
 
+    def _try_expr(self, node: A.Try) -> str:
+        # `expr?` on a Result: evaluate, propagate Err by early return,
+        # otherwise yield the Ok payload. Uses a GNU statement expression,
+        # which the C99 lane's gcc/clang toolchain accepts under -std=c99.
+        result_ct = self._infer(node.expr)
+        if result_ct is None or result_ct not in self._results:
+            raise C99UnsupportedError("`?` on a non-Result value", node.line)
+        ok_ct, err_ct = self._results[result_ct]
+        ret_ct = self._ret_type
+        self._counter += 1
+        tmp = f"_try{self._counter}"
+        expr = self._expr(node.expr)
+        if ret_ct == result_ct or ret_ct not in self._results:
+            early = f"return {tmp};"
+        else:
+            early = f"return ({ret_ct}){{ {ret_ct}_err, {{ .err = {tmp}.payload.err }} }};"
+        return (
+            f"({{ {result_ct} {tmp} = {expr}; "
+            f"if ({tmp}.tag == {result_ct}_err) {{ {early} }} "
+            f"{tmp}.payload.ok; }})"
+        )
+
     def _enum_path_value(self, node: A.Path) -> str:
         segments = node.segments
         if len(segments) != 2 or segments[0] not in self._enums:
@@ -6001,6 +6022,11 @@ class CCodeGen:
     def _infer(self, node: A.Expr | None) -> str | None:
         """Best-effort C type of an expression, or None when undecidable."""
         if node is None:
+            return None
+        if isinstance(node, A.Try):
+            result_ct = self._infer(node.expr)
+            if result_ct is not None and result_ct in self._results:
+                return self._results[result_ct][0]
             return None
         if isinstance(node, A.Yield):
             return C_TYPES["i64"]
