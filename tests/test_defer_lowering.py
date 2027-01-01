@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from compiler.lowering import driver
 from compiler.lowering.codegen.python_lane import PythonLane
 from compiler.lowering.codegen.zig_lane import ZigLane
 from compiler.lowering.driver import lower_text
@@ -209,6 +210,77 @@ def test_the_zig_lane_agrees_with_the_reference(tmp_path: Path, name: str) -> No
     )
     assert finished.returncode == 0, finished.stderr
     assert finished.stdout.strip() == expected
+
+
+TRY_DEFER = '''\
+fn h(x: i64) -> Result<i64, String> {
+    if x > 0 { Ok(x) } else { Err("neg") }
+}
+fn g(x: i64) -> Result<i64, String> {
+    defer println("defer");
+    let v = h(x)?;
+    Ok(v + 1)
+}
+fn main() -> i64 { g(-1); 0 }
+'''
+
+
+def _c99_run(source: str, tmp_path: Path, name: str) -> str:
+    emitted = driver.emit(lower_text(source), "c99")
+    path = tmp_path / f"{name}.c"
+    binary = tmp_path / name
+    path.write_text(emitted, encoding="utf-8")
+    build = subprocess.run(
+        ["cc", "-std=gnu11", str(path), "-o", str(binary)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert build.returncode == 0, build.stderr
+    finished = subprocess.run(
+        [str(binary)], check=False, capture_output=True, text=True, timeout=120
+    )
+    assert finished.returncode == 0, finished.stderr
+    return finished.stdout.strip()
+
+
+@pytest.mark.skipif(
+    shutil.which("cc") is None and shutil.which("gcc") is None,
+    reason="no C compiler on PATH",
+)
+@pytest.mark.parametrize("name", sorted(ZIG_CASES))
+def test_the_c99_lane_runs_defer_exit_paths(tmp_path: Path, name: str) -> None:
+    source, expected = REFERENCE_CASES[name]
+    assert _c99_run(source, tmp_path, f"c99_{name}") == expected
+
+
+@pytest.mark.skipif(
+    shutil.which("cc") is None and shutil.which("gcc") is None,
+    reason="no C compiler on PATH",
+)
+def test_the_c99_lane_runs_defer_on_question_mark(tmp_path: Path) -> None:
+    assert _c99_run(TRY_DEFER, tmp_path, "c99_try_defer") == "defer\n0"
+
+
+@pytest.mark.skipif(
+    shutil.which("cc") is None and shutil.which("gcc") is None,
+    reason="no C compiler on PATH",
+)
+@pytest.mark.parametrize("name", ["try_exit", "err_return_exit"])
+def test_the_c99_lane_runs_errdefer_on_result_exits(tmp_path: Path, name: str) -> None:
+    source, expected = REFERENCE_CASES[name]
+    assert _c99_run(source, tmp_path, f"c99_err_{name}") == expected
+
+
+@pytest.mark.skipif(
+    shutil.which("cc") is None and shutil.which("gcc") is None,
+    reason="no C compiler on PATH",
+)
+@pytest.mark.parametrize("name", sorted(BLOCK_BODY_CASES))
+def test_the_c99_lane_runs_block_errdefer(tmp_path: Path, name: str) -> None:
+    source, expected = BLOCK_BODY_CASES[name]
+    assert _c99_run(source, tmp_path, f"c99_block_{name}") == expected
 
 
 @pytest.mark.parametrize("name", sorted(BLOCK_BODY_CASES))

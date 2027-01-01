@@ -39,7 +39,7 @@ CAPABILITIES = {
     "enums": "tagged struct (int tag + payload union), variant literal, match by tag",
     "vectors": "arrays and Vec over i64/f64/bool/char/str, push/pop/first/last/get/len",
     "results": "Result over i64/f64/bool/char/str, unwrap/unwrap_or/is_ok/is_err and `?`",
-    "defer": "no lowering (this lane omits exceptions and the defer exit path)",
+    "defer": "defer/errdefer via exit-path emission",
     "catch": "no lowering (this lane omits exceptions)",
     "closures": "no lowering (explicit hole)",
 }
@@ -349,6 +349,12 @@ class C99Lane(Lane):
         # spelling here instead of a redeclaration.
         self.cnames: dict[str, str] = {}
         self.name_seq = 0
+        # Active `defer` statements per lexical scope, innermost last.
+        self.defers: list[list[irl.Stmt]] = []
+        # defer-stack indices of enclosing loop bodies, for break/continue.
+        self.loop_scopes: list[int] = []
+        # Function-scope `errdefer` markers, run on Err exits only.
+        self.err_defers: list[irl.Stmt] = []
 
     # -- small utilities -------------------------------------------------
 
@@ -521,6 +527,9 @@ class C99Lane(Lane):
         # spelling here instead of a redeclaration.
         self.cnames: dict[str, str] = {}
         self.name_seq = 0
+        self.defers = []
+        self.loop_scopes = []
+        self.err_defers = []
 
         for item in items:
             if isinstance(item, irl.IStruct):
@@ -887,6 +896,9 @@ class C99Lane(Lane):
     def enter_function(self, fn: irl.IFn) -> None:
         self.cnames = {}
         self.name_seq = 0
+        self.defers = []
+        self.loop_scopes = []
+        self.err_defers = []
         for pattern in fn.params:
             if isinstance(pattern, irl.PIdent):
                 self.cnames[pattern.name] = pattern.name
@@ -912,17 +924,48 @@ class C99Lane(Lane):
         self.enter_function(fn)
         self.out.line(proto + " {")
         with self.out.indent():
-            self.block_stmts(fn.body, scoped=False)
-            if fn.body.tail is not None:
-                if ret.kind == "unit":
-                    code = self.expr(fn.body.tail)
-                    if code and code != "0":
-                        self.out.line(f"{code};")
-                else:
-                    tail = self.value(fn.body.tail, ret)
-                    self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
+            self.emit_function_body(fn, ret)
         self.out.line("}")
         self.out.blank()
+
+    def emit_function_body(self, fn: irl.IFn, ret: Ty) -> None:
+        """Emit the body and run function-scope `defer`/`errdefer` on exits."""
+        self.err_defers = [
+            stmt for stmt in fn.body.stmts if isinstance(stmt, irl.SErrDefer)
+        ]
+        self.block_stmts(fn.body, scoped=False, function_body=True)
+        defer_lines = self._defer_lines_from(0)
+        err_lines = self._errdefer_lines() if ret.kind == "result" else []
+        if fn.body.tail is not None:
+            if ret.kind == "unit":
+                code = self.expr(fn.body.tail)
+                if code and code != "0":
+                    self.out.line(f"{code};")
+                for line in defer_lines:
+                    self.out.line(line)
+            else:
+                tail = self.value(fn.body.tail, ret)
+                code = self.wrap_to(fn.ret.ty, tail)
+                if err_lines or defer_lines:
+                    tmp = self.temp("fd")
+                    self.out.line(f"{self.c_type(ret, 'defer return')} {tmp} = {code};")
+                    if err_lines:
+                        self.out.line(f"if (!{tmp}.ok) {{")
+                        with self.out.indent():
+                            for line in err_lines:
+                                self.out.line(line)
+                        self.out.line("}")
+                    for line in defer_lines:
+                        self.out.line(line)
+                    self.out.line(f"return {tmp};")
+                else:
+                    self.out.line(f"return {code};")
+        else:
+            for line in defer_lines:
+                self.out.line(line)
+        if self.defers:
+            self.defers.pop()
+        self.err_defers = []
 
     def method(self, fn: irl.IFn, owner: Ty) -> None:
         if fn.body is None:
@@ -939,15 +982,7 @@ class C99Lane(Lane):
         self.enter_function(fn)
         self.out.line(head + " {")
         with self.out.indent():
-            self.block_stmts(fn.body, scoped=False)
-            if fn.body.tail is not None:
-                if ret.kind == "unit":
-                    code = self.expr(fn.body.tail)
-                    if code and code != "0":
-                        self.out.line(f"{code};")
-                else:
-                    tail = self.value(fn.body.tail, ret)
-                    self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
+            self.emit_function_body(fn, ret)
         self.out.line("}")
         self.out.blank()
 
@@ -987,14 +1022,62 @@ class C99Lane(Lane):
 
     # -- statements ------------------------------------------------------
 
-    def block_stmts(self, block: irl.Block, *, scoped: bool = True) -> None:
+    def _defer_lines_from(self, start: int) -> list[str]:
+        """C lines for the active defers from scope *start* outward, LIFO."""
+        lines: list[str] = []
+        for scope_defers in reversed(self.defers[start:]):
+            for stmt in reversed(scope_defers):
+                lines.extend(self._defer_body_lines(stmt))
+        return lines
+
+    def _errdefer_lines(self) -> list[str]:
+        """C lines for the function-scope `errdefer` bodies, LIFO."""
+        lines: list[str] = []
+        for stmt in reversed(self.err_defers):
+            lines.extend(self._defer_body_lines(stmt))
+        return lines
+
+    def _defer_body_lines(self, stmt: irl.Stmt) -> list[str]:
+        buffer = Emitter()
+        previous = self.out
+        self.out = buffer
+        try:
+            body = stmt.body
+            if isinstance(body, irl.Block):
+                self.block_stmts(body)
+            else:
+                code = self.expr(body)
+                if code and code != "0":
+                    self.out.line(f"{code};")
+        finally:
+            self.out = previous
+        return [line.strip() for line in buffer.text().splitlines() if line.strip()]
+
+    def block_stmts(
+        self,
+        block: irl.Block,
+        *,
+        scoped: bool = True,
+        function_body: bool = False,
+        loop_body: bool = False,
+    ) -> None:
         saved = self.cnames
         if scoped:
             self.cnames = dict(saved)
+        self.defers.append([])
+        if loop_body:
+            self.loop_scopes.append(len(self.defers) - 1)
         try:
             for stmt in block.stmts:
                 self.stmt(stmt)
+            if not function_body:
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    self.out.line(line)
         finally:
+            if loop_body and self.loop_scopes:
+                self.loop_scopes.pop()
+            if not function_body:
+                self.defers.pop()
             if scoped:
                 self.cnames = saved
 
@@ -1046,6 +1129,15 @@ class C99Lane(Lane):
                 self.out.line(line)
             for line in assigns:
                 self.out.line(line)
+            return
+        if isinstance(stmt, irl.SDefer):
+            if not self.defers:
+                raise self.fail("a `defer` outside a function", stmt)
+            self.defers[-1].append(stmt)
+            return
+        if isinstance(stmt, irl.SErrDefer):
+            # Function-scoped and emitted by `emit_function_body`; a marker a
+            # nested block owns is inert, matching the reference lane.
             return
         if isinstance(stmt, irl.SItem):
             raise self.fail("a nested item", stmt)
@@ -1294,20 +1386,53 @@ class C99Lane(Lane):
         if kind is irl.EWhileLet:
             return self.expr_while_let(expr)
         if kind is irl.EReturn:
+            defer_lines = self._defer_lines_from(0)
             if expr.value is None:
+                if defer_lines:
+                    return "({ " + " ".join(defer_lines) + " return; })"
                 return "return"
             # Render against the declared return type: `return Err(x)` carries no
             # payload type of its own, so without the context it asked for
             # `_pl_res_unknown_err` -- a helper nothing defines, which the C
             # compiler then rejected on the `Result<i64, i64>` function.
-            return f"return {self.wrap_to(self.ret_ty, self.value(expr.value, self.ret_ty))}"
+            rendered = self.wrap_to(self.ret_ty, self.value(expr.value, self.ret_ty))
+            err_lines = (
+                self._errdefer_lines()
+                if self.ret_ty is not None and self.ret_ty.kind == "result"
+                else []
+            )
+            if err_lines:
+                tmp = self.temp("rd")
+                parts = [
+                    f"{self.c_type(self.ret_ty, 'defer return')} {tmp} = {rendered};",
+                    f"if (!{tmp}.ok) {{ " + " ".join(err_lines) + " }",
+                    *defer_lines,
+                    f"return {tmp};",
+                ]
+                return "({ " + " ".join(parts) + " })"
+            if defer_lines:
+                tmp = self.temp("rd")
+                return (
+                    f"({{ {self.c_type(self.ret_ty, 'defer return')} {tmp} = {rendered}; "
+                    + " ".join(defer_lines)
+                    + f" return {tmp}; }})"
+                )
+            return f"return {rendered}"
         if kind is irl.EBreak:
             if expr.label is not None:
                 raise self.fail("a labelled break", expr)
+            if self.loop_scopes:
+                defer_lines = self._defer_lines_from(self.loop_scopes[-1])
+                if defer_lines:
+                    return "({ " + " ".join(defer_lines) + " break; })"
             return "break"
         if kind is irl.EContinue:
             if expr.label is not None:
                 raise self.fail("a labelled continue", expr)
+            if self.loop_scopes:
+                defer_lines = self._defer_lines_from(self.loop_scopes[-1])
+                if defer_lines:
+                    return "({ " + " ".join(defer_lines) + " continue; })"
             return "continue"
         if kind is irl.EMacro:
             return self.expr_macro(expr)
@@ -1728,12 +1853,18 @@ class C99Lane(Lane):
                 expr,
             )
         carried = self.temp("q")
+        defer_lines = self._defer_lines_from(0)
+        defer_prefix = (" ".join(defer_lines) + " ") if defer_lines else ""
         if inner.kind == "result":
+            err_lines = self._errdefer_lines()
+            err_prefix = (" ".join(err_lines) + " ") if err_lines else ""
             cond = f"!{carried}.{ok_field}"
-            early = f"return _pl_res_{suffix}_err({carried}.{err_field});"
+            early = (
+                f"{err_prefix}{defer_prefix}return _pl_res_{suffix}_err({carried}.{err_field});"
+            )
         else:
             cond = f"!{carried}.{ok_field}"
-            early = f"return _pl_opt_{suffix}_none();"
+            early = f"{defer_prefix}return _pl_opt_{suffix}_none();"
         return (
             "({ "
             f"{self.c_type(inner, storage)} {carried} = {self.expr(expr.expr)}; "
@@ -1971,23 +2102,41 @@ class C99Lane(Lane):
         lines.append("})")
         return " ".join(lines)
 
-    def block_to_lines(self, block: irl.Block, lines: list[str]) -> None:
+    def block_to_lines(
+        self, block: irl.Block, lines: list[str], *, loop_body: bool = False
+    ) -> None:
         with self.name_scope():
-            for stmt in block.stmts:
-                self.sub_stmt(stmt, lines)
-            if block.tail is not None:
-                code = self.expr(block.tail)
-                if code and code != "0":
-                    lines.append(f"{code};")
+            self.defers.append([])
+            if loop_body:
+                self.loop_scopes.append(len(self.defers) - 1)
+            try:
+                for stmt in block.stmts:
+                    self.sub_stmt(stmt, lines)
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    lines.append(line)
+                if block.tail is not None:
+                    code = self.expr(block.tail)
+                    if code and code != "0":
+                        lines.append(f"{code};")
+            finally:
+                if loop_body and self.loop_scopes:
+                    self.loop_scopes.pop()
+                self.defers.pop()
 
     def branch_value(
         self, block: irl.Block, tmp: str, lines: list[str], ty: Ty | None = None
     ) -> None:
         with self.name_scope():
-            for stmt in block.stmts:
-                self.sub_stmt(stmt, lines)
-            if block.tail is not None:
-                lines.append(f"{tmp} = {self.value(block.tail, ty)};")
+            self.defers.append([])
+            try:
+                for stmt in block.stmts:
+                    self.sub_stmt(stmt, lines)
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    lines.append(line)
+                if block.tail is not None:
+                    lines.append(f"{tmp} = {self.value(block.tail, ty)};")
+            finally:
+                self.defers.pop()
 
     def sub_stmt(self, stmt: irl.Stmt, lines: list[str]) -> None:
         buffer = Emitter()
@@ -2089,15 +2238,21 @@ class C99Lane(Lane):
         if ty.kind != "unit":
             lines.append(f"{self.c_type(ty, 'block result')} {tmp};")
         with self.name_scope():
-            for stmt in expr.body.stmts:
-                self.sub_stmt(stmt, lines)
-            if expr.body.tail is not None:
-                code = self.expr(expr.body.tail)
-                if ty.kind == "unit":
-                    if code and code != "0":
-                        lines.append(f"{code};")
-                else:
-                    lines.append(f"{tmp} = {code};")
+            self.defers.append([])
+            try:
+                for stmt in expr.body.stmts:
+                    self.sub_stmt(stmt, lines)
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    lines.append(line)
+                if expr.body.tail is not None:
+                    code = self.expr(expr.body.tail)
+                    if ty.kind == "unit":
+                        if code and code != "0":
+                            lines.append(f"{code};")
+                    else:
+                        lines.append(f"{tmp} = {code};")
+            finally:
+                self.defers.pop()
         if ty.kind != "unit":
             lines.append(f"{tmp};")
         lines.append("})")
@@ -2122,7 +2277,7 @@ class C99Lane(Lane):
                 raise self.fail("a labelled loop", expr)
             self.out.line("while (1) {")
             with self.out.indent():
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         if isinstance(expr, irl.EWhile):
@@ -2130,7 +2285,7 @@ class C99Lane(Lane):
                 raise self.fail("a labelled loop", expr)
             self.out.line(f"while ({self.expr(expr.cond)}) {{")
             with self.out.indent():
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         if isinstance(expr, irl.EFor):
@@ -2147,7 +2302,7 @@ class C99Lane(Lane):
                 f"for (long long {var} = {start}; {var} {op} {self.expr(expr.iter.end)}; {var} += 1) {{"
             )
             with self.out.indent():
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         if isinstance(expr, irl.EWhileLet):
@@ -2180,7 +2335,7 @@ class C99Lane(Lane):
                     self.out.line(line)
                 if expr.guard is not None:
                     self.out.line(f"if (!({self.expr(expr.guard)})) {{ break; }}")
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         raise self.fail("not a loop", expr)
@@ -2189,7 +2344,7 @@ class C99Lane(Lane):
         if expr.label is not None:
             raise self.fail("a labelled loop", expr)
         lines = ["({", "while (1) {"]
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
@@ -2199,7 +2354,7 @@ class C99Lane(Lane):
             raise self.fail("a labelled loop", expr)
         cond = self.expr(expr.cond)
         lines = ["({", f"while ({cond}) {{"]
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
@@ -2227,7 +2382,7 @@ class C99Lane(Lane):
         lines.extend(assigns)
         if expr.guard is not None:
             lines.append(f"if (!({self.expr(expr.guard)})) {{ break; }}")
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
@@ -2250,7 +2405,7 @@ class C99Lane(Lane):
             "({",
             f"for (long long {var} = {start}; {var} {op} {end}; {var} += 1) {{",
         ]
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
