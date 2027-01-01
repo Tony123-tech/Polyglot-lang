@@ -384,13 +384,13 @@ impl DateTime {
             pad2((rem % 60000) / 1000),
             pad3(rem % 1000)
         );
-        if self.offset_mins == 0 {
-            format!("{}Z", base)
-        } else {
+        let mut result = format!("{}Z", base);
+        if self.offset_mins != 0 {
             let sign = if self.offset_mins < 0 { "-" } else { "+" };
             let off = if self.offset_mins < 0 { -self.offset_mins } else { self.offset_mins };
-            format!("{}{}{}:{}", base, sign, pad2(off / 60), pad2(off % 60))
+            result = format!("{}{}{}:{}", base, sign, pad2(off / 60), pad2(off % 60));
         }
+        result
     }
 
     pub fn parse_iso(input: String) -> Result<DateTime, TimeError> {
@@ -457,7 +457,11 @@ impl DateTime {
             if off_m > 59 {
                 return Err(TimeError::InvalidOffset);
             }
-            offset_mins = (if tz_byte == 45 { -1 } else { 1 }) * (off_h * 60 + off_m);
+            let mut tz_sign = 1;
+            if tz_byte == 45 {
+                tz_sign = -1;
+            }
+            offset_mins = tz_sign * (off_h * 60 + off_m);
             if offset_mins < -840 || offset_mins > 840 {
                 return Err(TimeError::InvalidOffset);
             }
