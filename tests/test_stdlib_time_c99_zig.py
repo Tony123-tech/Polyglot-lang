@@ -291,7 +291,7 @@ def test_c99_diag_elapsed(tmp_path: Path) -> None:
     assert "unsupported" in err.lower() or "C99Unsupported" in err
 
 
-def test_c99_diag_civil_date(tmp_path: Path) -> None:
+def test_c99_civil_year(tmp_path: Path) -> None:
     if shutil.which("cc") is None and shutil.which("gcc") is None:
         import pytest
 
@@ -301,13 +301,14 @@ def test_c99_diag_civil_date(tmp_path: Path) -> None:
         "fn main() -> i64 {\n"
         "let r = DateTime::from_ymd_hms(2026, 12, 26, 14, 6, 42);\n"
         "match r {\n"
-        "    Ok(dt) => DateTime__year(dt),\n"
+        "    Ok(dt) => dt.year(),\n"
         "    Err(_) => -1,\n"
         "}\n"
         "}\n"
     )
-    err = _c99_diagnostic(src, tmp_path)
-    assert "unsupported" in err.lower() or "C99Unsupported" in err
+    completed = _run(src, tmp_path, "c99")
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "2026"
 
 
 
