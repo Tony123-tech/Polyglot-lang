@@ -104,14 +104,26 @@ fn jt_chr(code: i64) -> char {
 // `stringify` has to escape. Everything above U+0020 is copied through, so the
 // walk is short; the language has no `as u32` on a character.
 fn jt_code_of(c: char) -> i64 {
-    let mut i = 0;
-    while i < 33 {
-        if jt_chr(i) == c {
-            return i;
-        }
-        i = i + 1;
+    let code = c as u32;
+    if code < 32 {
+        return code as i64;
     }
     return -1;
+}
+
+fn jt_pow10(exp: i64) -> f64 {
+    // Fast exponentiation by repeated squaring.
+    let mut result: f64 = 1.0;
+    let mut base: f64 = 10.0;
+    let mut e = exp;
+    while e > 0 {
+        if e % 2 == 1 {
+            result = result * base;
+        }
+        base = base * base;
+        e = e / 2;
+    }
+    result
 }
 
 struct Parser {
@@ -828,14 +840,10 @@ fn parse_f64(raw: String) -> Option<f64> {
         shift = -400;
     }
     let mut value = mantissa;
-    let mut step = 0;
-    while step < shift {
-        value = value * 10.0;
-        step = step + 1;
-    }
-    while step > shift {
-        value = value / 10.0;
-        step = step - 1;
+    if shift >= 0 {
+        value = value * jt_pow10(shift);
+    } else {
+        value = value / jt_pow10(0 - shift);
     }
     if negative {
         return Some(0.0 - value);
