@@ -1005,14 +1005,8 @@ fn llm_index_of(text: String, needle: String, from: i64) -> i64 {
 }
 
 fn llm_code_of(ch: char) -> i64 {
-    let mut i = 0;
-    while i < 32 {
-        if __chr(i) == ch {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
+    // Semantics identical to jt_code_of for control chars (< 32).
+    jt_code_of(ch)
 }
 
 fn llm_hex_digit(value: i64) -> char {
@@ -1231,16 +1225,8 @@ fn render_milli(milli: i64) -> String {
 }
 
 fn join_text(parts: Vec<String>, separator: String) -> String {
-    let mut out = "".to_string();
-    let mut index = 0;
-    for part in parts {
-        if index > 0 {
-            out = format!("{}{}", out, separator);
-        }
-        out = format!("{}{}", out, part);
-        index = index + 1;
-    }
-    out
+    // Delegate to shared str_utils::join (identical semantics).
+    join(parts, separator)
 }
 
 // -- request --------------------------------------------------------------
