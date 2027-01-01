@@ -1789,7 +1789,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err("invalid", "the script is empty")
         try:
             typed = json.loads(str(args_json)) if str(args_json).strip() else []
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             return err("invalid", "the script arguments are not valid JSON")
         if not isinstance(typed, list):
             return err("invalid", "the script arguments must be a JSON array")
@@ -1808,7 +1808,7 @@ def install_into_namespace(namespace: dict[str, Any], fake: FakeBrowser) -> None
             return err("invalid", "the script is empty")
         try:
             typed = json.loads(str(args_json)) if str(args_json).strip() else []
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             return err("invalid", "the script arguments are not valid JSON")
         if not isinstance(typed, list):
             return err("invalid", "the script arguments must be a JSON array")

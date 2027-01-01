@@ -51,8 +51,8 @@ def _parse_seeds(repo: Path) -> list[str]:
             if not text.strip():
                 continue
             # Only keep programs the front end accepts (no parse error)
-            from compiler.core.lexer import Lexer
-            from compiler.core.parser import Parser
+            from compiler.core.lexer import LexError, Lexer
+            from compiler.core.parser import ParseError, Parser
 
             try:
                 lex = Lexer(text)
@@ -60,7 +60,7 @@ def _parse_seeds(repo: Path) -> list[str]:
                 parser = Parser(tree)
                 parser.parse_program()
                 seeds.append(text)
-            except Exception:  # noqa: S112 - a parse error means we drop it
+            except (LexError, ParseError, ValueError, TypeError, OSError, UnicodeError, SyntaxError):  # noqa: S112 - a parse error means we drop it
                 continue
     return seeds
 
