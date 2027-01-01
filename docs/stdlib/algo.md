@@ -23,9 +23,11 @@ sum i64 overflow: wraps on overflow. sum_checked uses checked_add and returns
 None if overflow occurs.
 
 Edge cases:
-- max_value/min_value on empty vector returns None
+- max_value/min_value/median_f64/variance_f64/mode_value/max_subarray_sum on empty vector returns None
 - all_equal on vector with < 2 elements returns true
 - count_occurrences counts every match linearly
+- product_checked on empty vector returns Some(1), None on i64 overflow
+- kth_smallest returns None when k >= values.len()
 
 rotate_left/k % len: modulo wrapping ensures large k stays in range.
 
@@ -64,10 +66,20 @@ bubble_sort — stable O(n²) sort, outer bound n-1
 - `mean_f64` (fn)
 - `count_even` (fn)
 - `sum_squares` (fn)
+- `sum_squares_checked` (fn)
 - `partition` (fn)
 - `dedup_preserve` (fn)
 - `index_of_max` (fn)
 - `index_of_min` (fn)
 - `sort` (fn)
+- `median_f64` (fn)
+- `variance_f64` (fn)
+- `mode_value` (fn)
+- `kth_smallest` (fn)
+- `max_subarray_sum` (fn)
+- `product_checked` (fn)
+- `clamp_values` (fn)
+- `intersect_sorted` (fn)
+- `difference_preserved` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.

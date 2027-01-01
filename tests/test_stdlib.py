@@ -727,6 +727,40 @@ def test_algo_more_helpers_python_backend(tmp_path: Path):
     assert ns["index_of_max"]([]).is_none()
 
 
+def test_algo_stats_and_set_helpers_python_backend(tmp_path: Path):
+    ns = _extra_module_ns(tmp_path, "algo")
+
+    assert ns["median_f64"]([]).is_none()
+    assert ns["median_f64"]([30, 10, 20]).unwrap() == 20.0
+    assert ns["median_f64"]([40, 10, 30, 20]).unwrap() == 25.0
+
+    assert ns["variance_f64"]([]).is_none()
+    assert ns["variance_f64"]([5]).unwrap() == 0.0
+    assert ns["variance_f64"]([2, 4, 4, 4, 5, 5, 7, 9]).unwrap() == 4.0
+
+    assert ns["mode_value"]([]).is_none()
+    assert ns["mode_value"]([4, 2, 4, 2, 1]).unwrap() == 2
+
+    assert ns["kth_smallest"]([9, 1, 5, 3], 2).unwrap() == 5
+    assert ns["kth_smallest"]([9, 1], 2).is_none()
+
+    assert ns["max_subarray_sum"]([]).is_none()
+    assert ns["max_subarray_sum"]([-2, 1, -3, 4, -1, 2, 1, -5, 4]).unwrap() == 6
+    assert ns["max_subarray_sum"]([-8, -3, -6]).unwrap() == -3
+
+    assert ns["product_checked"]([]).unwrap() == 1
+    assert ns["product_checked"]([2, -3, 4]).unwrap() == -24
+    assert ns["product_checked"]([3037000500, 3037000500]).is_none()
+
+    assert ns["sum_squares_checked"]([]).unwrap() == 0
+    assert ns["sum_squares_checked"]([3, -4]).unwrap() == 25
+    assert ns["sum_squares_checked"]([3037000500, 1]).is_none()
+
+    assert ns["clamp_values"]([-5, 0, 5, 10, 15], 0, 10) == [0, 0, 5, 10, 10]
+    assert ns["intersect_sorted"]([1, 2, 2, 3, 5], [2, 2, 4, 5, 6]) == [2, 5]
+    assert ns["difference_preserved"]([5, 1, 2, 3, 2, 4], [2, 4]) == [5, 1, 3]
+
+
 def test_collections_map_and_counter_python_backend(tmp_path: Path):
     ns = _extra_module_ns(tmp_path, "collections")
 
