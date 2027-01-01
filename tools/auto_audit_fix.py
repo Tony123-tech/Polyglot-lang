@@ -43,6 +43,9 @@ CACHE_FILE = BUILD / "reports" / "auto_audit_cache.json"
 _RE_CLONE_LET_MUT = re.compile(r"let\s+mut\s+(\w+)\s*=\s*(\w+)\.clone\(\)")
 _RE_CLONE_ANY = re.compile(r"\.clone\(\)")
 _RE_CLONE_SUB = re.compile(r"(\w+)\.clone\(\)")
+
+_RE_WHILE_KW = re.compile(r"\bwhile\b")
+_RE_QUOTE_STR = re.compile(r'"(?:\\.|[^"\\])*"')
 JSONL_LOG = BUILD / "reports" / "audit_daemon.jsonl"
 TEXT_LOG = BUILD / "reports" / "auto_audit_evolution.log"
 TEXT_LOG_325 = BUILD / "reports" / "auto_audit_evolution_325.log"
@@ -418,7 +421,7 @@ def _code_lines(path: Path) -> list[str]:
     if path.suffix != ".py":
         out: list[str] = []
         for line in text.splitlines():
-            line = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+            line = _RE_QUOTE_STR.sub('""', line)
             cut = line.find("//")
             out.append(line[:cut] if cut >= 0 else line)
         return out
@@ -438,7 +441,7 @@ def _code_lines(path: Path) -> list[str]:
                 for col in range(start, min(end, len(row))):
                     row[col] = " "
     except (tokenize.TokenError, IndentationError):
-        return [re.sub(r'"(?:\\.|[^"\\])*"', '""', line) for line in lines]
+        return [_RE_QUOTE_STR.sub('""', line) for line in lines]
     return ["".join(row) for row in masked]
 
 
@@ -544,7 +547,7 @@ def rule_poly_while_increment(path: Path) -> list[Finding]:
     lines = text.splitlines()
     i = 0
     while i < len(lines):
-        if re.search(r"\bwhile\b", lines[i]):
+        if _RE_WHILE_KW.search(lines[i]):
             # find matching brace block roughly
             depth = 0
             started = False
@@ -598,7 +601,7 @@ def rule_poly_nested_loop_early_exit(path: Path) -> list[Finding]:
             for j in range(i, min(i + 8, len(lines))):
                 if j != i and (
                     re.search(r"\bfor\b", lines[j - 1])
-                    or re.search(r"\bwhile\b", lines[j - 1])
+                    or _RE_WHILE_KW.search(lines[j - 1])
                 ):
                     # nested loop found; check for break/early exit in surrounding
                     snippet = "\n".join(lines[i - 1 : i + 20])

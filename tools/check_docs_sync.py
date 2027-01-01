@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+
+_E0_CODE_RE = re.compile(r"E0(?:0[1-9]|1[0-9])")
 import sys
 from pathlib import Path
 
@@ -64,7 +66,7 @@ def main() -> int:
     # Cross-link check: every E001-E019 cited in the docs must be documented
     # in docs/error-codes.md.
     error_codes = (ROOT / "docs" / "error-codes.md").read_text(encoding="utf-8")
-    documented = set(re.findall(r"E0(?:0[1-9]|1[0-9])", error_codes))
+    documented = set(_E0_CODE_RE.findall(error_codes))
     cited: set[str] = set()
     for path in list((ROOT / "docs").glob("*.md")) + [
         ROOT / "README.md",
@@ -74,7 +76,7 @@ def main() -> int:
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        cited.update(re.findall(r"E0(?:0[1-9]|1[0-9])", text))
+        cited.update(_E0_CODE_RE.findall(text))
     missing = sorted(cited - documented)
     if missing:
         print(

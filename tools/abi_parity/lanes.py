@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+
+_NONWORD_RE = re.compile(r"\W+")
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -169,25 +171,25 @@ def _c_probe_main(
         align_types.append(f"pg_{name}")
     lines = ["#include <stddef.h>", "#include <stdio.h>"]
     for ctype in sorted(set(align_types)):
-        suffix = re.sub(r"\W+", "_", ctype)
+        suffix = _NONWORD_RE.sub("_", ctype)
         lines.append(f"struct pg_align_{suffix} {{ char c; {ctype} x; }};")
     lines.append("int main(void) {")
     for name in struct_names:
-        suffix = re.sub(r"\W+", "_", f"pg_{name}")
+        suffix = _NONWORD_RE.sub("_", f"pg_{name}")
         lines.append(
             f'  printf("STRUCT {name} size=%zu align=%zu\\n", '
             f"sizeof(pg_{name}), offsetof(struct pg_align_{suffix}, x));"
         )
         for fname, ftype in source_fields[name]:
             ctype = _TYPE_TO_C[ftype]
-            tsuffix = re.sub(r"\W+", "_", ctype)
+            tsuffix = _NONWORD_RE.sub("_", ctype)
             lines.append(
                 f'  printf("FIELD {name} {fname} type={ftype} offset=%zu size=%zu align=%zu\\n", '
                 f"offsetof(pg_{name}, {fname}), sizeof(((pg_{name} *)0)->{fname}), "
                 f"offsetof(struct pg_align_{tsuffix}, x));"
             )
     for name in enum_names:
-        suffix = re.sub(r"\W+", "_", f"pg_{name}")
+        suffix = _NONWORD_RE.sub("_", f"pg_{name}")
         lines.append(
             f'  printf("ENUM {name} tag=int size=%zu align=%zu\\n", '
             f"sizeof(pg_{name}), offsetof(struct pg_align_{suffix}, x));"
