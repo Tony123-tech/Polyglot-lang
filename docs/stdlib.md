@@ -93,6 +93,35 @@ module gained `escape`, `is_valid`, `compile_with`, `compile_with_flags` and the
 `flag_*` constructors. The step budget is now per operation rather than per start
 position, and an empty group no longer emits a jump. v0.1 patterns are unchanged.
 
+## New helpers (batch 2027)
+
+`math`: `min3_i64`, `max3_i64`, `clamp_min_i64`, `clamp_max_i64`,
+`saturating_add_i64`, `saturating_sub_i64`, `saturating_mul_i64`,
+`gcd3`, `lcm3`, `pow_i64`, `ceil_f64`, `floor_f64`, `round_f64`,
+`trunc_f64`, `hypot_f64`, `is_negative`, `is_positive`, `sign_f64`,
+`bit_count_i64`, `trailing_zeros_i64`, `leading_zeros_i64`, `log10_f64`,
+`ln_f64`, `log2_f64`, `pow_f64`, `sin_f64`, `cos_f64`, `tan_f64`,
+`min_f643`, `max_f643`, `cbrt_f64`, `is_finite_f64`, `i64_to_f64`,
+`f64_to_i64`, `bool_to_i64`, `i64_to_bool`, `min4_i64`, `max4_i64`,
+`square_i64`, `cube_i64`, `sum3_i64`, `avg_i64`, `median3_i64`,
+`is_multiple`, `deg_to_rad`, `rad_to_deg`, `double_i64`, `triple_i64`,
+`half_i64`, `abs_sum_i64`.
+
+`str_utils`: `remove_suffix`, `ensure_prefix`, `ensure_suffix`,
+`collapse_whitespace`, `trim_quotes`, `title_case`, `swap_case`,
+`byte_count`, `split_lines`, `normalize_spaces`, `is_blank`,
+`ensure_not_empty`, `reverse_words`, `to_snake_case`, `to_upper_snake`,
+`count_char`, `has_upper`, `has_lower`, `has_digit_str`, `strip_prefix`,
+`strip_suffix`, `split_at`, `repeat_char`, `is_whitespace_text`,
+`partition_text`, `count_occurrences_str`.
+
+`algo`: `range_vec`, `iota`, `fill_vec`, `concat_vecs`, `prefix_sum`,
+`suffix_sum`, `unique_count`, `zip_product`, `windows_sum`, `chunk`,
+`all_positive`, `all_negative`, `count_positive`, `count_negative`,
+`running_min`, `running_sum`, `sort_descending`, `flatten_vecs`,
+`frequencies`, `max_pair`, `min_pair`, `count_if_positive_prefix`.
+
+
 ## `io`
 
 `io` is the byte-buffer and chunked-stream module. It has no traits and no

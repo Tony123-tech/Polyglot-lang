@@ -493,3 +493,67 @@ pub fn i64_to_bool(x: i64) -> bool {
 
 pub fn is_zero(x: i64) -> bool { x == 0 }
 pub fn is_one(x: i64) -> bool { x == 1 }
+
+
+pub fn min4_i64(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let m = min3_i64(a, b, c);
+    if m < d { m } else { d }
+}
+
+pub fn max4_i64(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let m = max3_i64(a, b, c);
+    if m > d { m } else { d }
+}
+
+pub fn square_i64(x: i64) -> i64 {
+    x * x
+}
+
+pub fn cube_i64(x: i64) -> i64 {
+    x * x * x
+}
+
+pub fn sum3_i64(a: i64, b: i64, c: i64) -> i64 {
+    a + b + c
+}
+
+pub fn avg_i64(a: i64, b: i64) -> i64 {
+    (a + b) / 2
+}
+
+pub fn median3_i64(a: i64, b: i64, c: i64) -> i64 {
+    if a > b {
+        if b > c { b } else if a > c { c } else { a }
+    } else {
+        if a > c { a } else if b > c { c } else { b }
+    }
+}
+
+pub fn is_multiple(a: i64, b: i64) -> bool {
+    if b == 0 { return false; }
+    a % b == 0
+}
+
+pub fn deg_to_rad(x: f64) -> f64 {
+    x * 3.141592653589793 / 180.0
+}
+
+pub fn rad_to_deg(x: f64) -> f64 {
+    x * 180.0 / 3.141592653589793
+}
+
+pub fn double_i64(x: i64) -> i64 {
+    x * 2
+}
+
+pub fn triple_i64(x: i64) -> i64 {
+    x * 3
+}
+
+pub fn half_i64(x: i64) -> i64 {
+    x / 2
+}
+
+pub fn abs_sum_i64(a: i64, b: i64) -> i64 {
+    abs_i64(a) + abs_i64(b)
+}
