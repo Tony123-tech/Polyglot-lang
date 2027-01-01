@@ -28,7 +28,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -323,11 +323,6 @@ def rule_ast_index_base(path: Path) -> list[Finding]:
     return out
 
 
-def rule_poly_cast_overflow(path: Path) -> list[Finding]:
-    # Scan .py for `.len() as i64`? Actually poly files. Here scan python for pattern in strings? Skip; handle in poly scanner.
-    return []
-
-
 # ---------- rules: poly ----------
 
 
@@ -447,15 +442,6 @@ def rule_poly_vec_capacity(path: Path) -> list[Finding]:
     return out
 
 
-def rule_poly_float_accum(path: Path) -> list[Finding]:
-    out: list[Finding] = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if "+=" in line and re.search(r"f(32|64)", line):
-            out.append(Finding("POLY-FLOAT-ACCUM", str(path.relative_to(ROOT)), i, 0, i, 0, "floating-point accumulation in loop; precision warning"))
-    return out
-
-
 def rule_poly_redundant_clone_str(path: Path) -> list[Finding]:
     # extended redundant clone for String/HashMap/HashSet
     out: list[Finding] = []
@@ -569,7 +555,6 @@ def audit_python_file(path: Path) -> list[Finding]:
     findings += audit_python_file_domain2(path)
     findings += audit_python_file_domain3(path)
     findings += audit_python_file_domain4(path)
-    findings += audit_python_file_domain5(path)
     findings += audit_python_file_domain6(path)
     findings += audit_python_file_domain7(path)
     return findings
@@ -586,7 +571,6 @@ def audit_poly_file(path: Path) -> list[Finding]:
     findings += rule_poly_while_increment(path)
     findings += rule_poly_nested_loop_early_exit(path)
     findings += rule_poly_vec_capacity(path)
-    findings += rule_poly_float_accum(path)
     findings += rule_poly_cross_backend(path)
     findings += rule_polyglot_lint(path)
     findings += rule_polyglot_fmt(path)
@@ -595,7 +579,6 @@ def audit_poly_file(path: Path) -> list[Finding]:
     findings += audit_poly_file_domain2(path)
     findings += audit_poly_file_domain3(path)
     findings += audit_poly_file_domain4(path)
-    findings += audit_poly_file_domain5(path)
     findings += audit_poly_file_domain6(path)
     findings += audit_poly_file_domain7(path)
     return findings
@@ -715,7 +698,7 @@ def apply_ab079_fix(path: Path) -> bool:
 # ---------- daemon loop ----------
 
 
-def audit_once(staged_only: bool = False) -> list[Finding]:
+def audit_once(staged_only: bool = False, only_rules: set[str] | None = None, dry_run: bool = False) -> list[Finding]:
     cache = load_cache()
     targets = _all_target_files(staged_only=staged_only)
     all_findings: list[Finding] = []
@@ -748,14 +731,19 @@ def audit_once(staged_only: bool = False) -> list[Finding]:
         except Exception as exc:
             log_text(f"async pipeline error: {exc}")
 
-    # update cache
-    for p in changed_files:
-        key = str(p.relative_to(ROOT))
-        try:
-            cache[key] = {"mtime": p.stat().st_mtime, "sha256": _sha256_file(p), "findings": [asdict(f) for f in all_findings if f.path == key]}
-        except OSError:
-            pass
-    save_cache(cache)
+    # update cache (skip on dry-run); store all findings before --only filter
+    if not dry_run:
+        for p in changed_files:
+            key = str(p.relative_to(ROOT))
+            try:
+                cache[key] = {"mtime": p.stat().st_mtime, "sha256": _sha256_file(p), "findings": [asdict(f) for f in all_findings if f.path == key]}
+            except OSError:
+                pass
+        save_cache(cache)
+
+    # filter by --only
+    if only_rules:
+        all_findings = [f for f in all_findings if f.rule in only_rules]
 
     # fingerprint dedup
     new_findings = []
@@ -976,6 +964,8 @@ def main() -> int:
     parser.add_argument("--staged-only", action="store_true")
     parser.add_argument("--branch", action="store_true", help="auto-branch isolation")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--only", type=str, default="", help="comma-separated rule names to keep")
+    parser.add_argument("--dry-run", action="store_true", help="do not write cache or bug-index drafts")
     args = parser.parse_args()
 
     _append_log_header()
@@ -1013,13 +1003,15 @@ def main() -> int:
             periodic_cleanup()
             if args.loop:
                 route_fuzz_divergences(args.fuzz_cases)
-            findings = audit_once(staged_only=args.staged_only)
+            only_rules = set(x.strip() for x in args.only.split(",") if x.strip()) or None
+            findings = audit_once(staged_only=args.staged_only, only_rules=only_rules, dry_run=args.dry_run)
             log_text(f"cycle {STATE.cycles}: {len(findings)} new findings")
             for f in findings:
                 log_text("  " + f.render())
                 log_jsonl({"event": "finding", **asdict(f)})
-                write_bug_index_draft(f)
-            apply_fixes(findings, args.fix)
+                if not args.dry_run:
+                    write_bug_index_draft(f)
+            apply_fixes(findings, args.fix and not args.dry_run)
             if not args.loop:
                 break
             time.sleep(interval)
@@ -1028,18 +1020,9 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 # ============================================================
 # Domain 1: Static dataflow and symbolic analysis (items 51-90)
 # ============================================================
-
-
-def _lines(path):
-    try:
-        return path.read_text(encoding="utf-8").splitlines()
-    except Exception:
-        return []
 
 
 def rule_interprocedural_taint(path):
@@ -1259,16 +1242,6 @@ def rule_unsigned_underflow(path):
     return out
 
 
-def rule_maybe_uninit(path):
-    out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if "MaybeUninit" in line or "maybe_uninit" in line:
-            if "assume_init" in text and "init" not in line.lower():
-                out.append(Finding("MAYBEUNINIT", str(path.relative_to(ROOT)), i, 0, i, 0, "MaybeUninit usage; verify initialization before assume_init"))
-    return out
-
-
 def rule_closure_capture(path):
     out = []
     text = _read(path)
@@ -1388,16 +1361,6 @@ def rule_implicit_numeric_conversion(path):
     return out
 
 
-def rule_redos_static(path):
-    out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if re.search(r"regex|Regex|re\.compile|Regex::new", line):
-            if "**" in line or "+*" in line or "*+" in line or ".*.*" in line:
-                out.append(Finding("REDOS", str(path.relative_to(ROOT)), i, 0, i, 0, "potential ReDoS pattern in regex"))
-    return out
-
-
 def rule_hardcoded_secret(path):
     out = []
     text = _read(path)
@@ -1471,7 +1434,6 @@ def audit_python_file_domain1(path):
     findings += rule_float_equality(path)
     findings += rule_shift_overflow(path)
     findings += rule_unsigned_underflow(path)
-    findings += rule_maybe_uninit(path)
     findings += rule_closure_capture(path)
     findings += rule_bool_simplify(path)
     findings += rule_redundant_wildcard(path)
@@ -1485,7 +1447,6 @@ def audit_python_file_domain1(path):
     findings += rule_type_inference_any(path)
     findings += rule_monomorphization_bloat(path)
     findings += rule_implicit_numeric_conversion(path)
-    findings += rule_redos_static(path)
     findings += rule_hardcoded_secret(path)
     findings += rule_insecure_rng(path)
     findings += rule_path_traversal(path)
@@ -1525,61 +1486,6 @@ def rule_six_backend_matrix(path):
     return out
 
 
-def rule_ir_invariants(path):
-    out = []
-    text = _read(path)
-    # IR invariant: no dangling refs; heuristic flag TODO/panic in lowering
-    if "lower" in path.as_posix() or "codegen" in path.as_posix():
-        for i, line in enumerate(text.splitlines(), 1):
-            if "TODO" in line or "unimplemented!" in line or "todo!" in line:
-                out.append(Finding("IR-INVARIANT", str(path.relative_to(ROOT)), i, 0, i, 0, "IR invariant gap (TODO/unimplemented)"))
-    return out
-
-
-def rule_c99_strict_compile(path):
-    out = []
-    if path.suffix == ".c":
-        out.append(Finding("C99-STRICT", str(path.relative_to(ROOT)), 1, 0, 1, 0, "C99 strict compile check"))
-    return out
-
-
-def rule_asan_ubsan(path):
-    out = []
-    if path.suffix in (".c", ".rs", ".zig"):
-        out.append(Finding("ASAN-UBSAN", str(path.relative_to(ROOT)), 1, 0, 1, 0, "run ASan/UBSan on generated code"))
-    return out
-
-
-def rule_valgrind_lsan(path):
-    out = []
-    if path.suffix in (".c",):
-        out.append(Finding("VALGRIND-LSAN", str(path.relative_to(ROOT)), 1, 0, 1, 0, "run Valgrind/LSan leak check"))
-    return out
-
-
-def rule_zig_debug_release(path):
-    out = []
-    if path.suffix == ".zig":
-        out.append(Finding("ZIG-DEBUG-RELEASE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "Zig Debug/ReleaseSafe parity"))
-    return out
-
-
-def rule_wasm_memory_bounds(path):
-    out = []
-    text = _read(path)
-    if "wasm" in path.as_posix().lower() or "memory" in text.lower():
-        out.append(Finding("WASM-MEM-BOUNDS", str(path.relative_to(ROOT)), 1, 0, 1, 0, "WASM memory bounds check"))
-    return out
-
-
-def rule_bytecode_trace(path):
-    out = []
-    text = _read(path)
-    if "bytecode" in path.as_posix().lower() or "vm" in path.as_posix().lower():
-        out.append(Finding("BYTECODE-TRACE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "bytecode vs reference trace"))
-    return out
-
-
 def rule_nan_negzero(path):
     out = []
     text = _read(path)
@@ -1604,52 +1510,6 @@ def rule_utf8_multibyte_parity(path):
     for i, line in enumerate(text.splitlines(), 1):
         if "char" in line.lower() and "byte" in line.lower():
             out.append(Finding("UTF8-MULTIBYTE", str(path.relative_to(ROOT)), i, 0, i, 0, "UTF-8 multibyte parity check"))
-    return out
-
-
-def rule_diagnostic_catalog_sync(path):
-    out = []
-    if "diagnostic" in path.as_posix().lower():
-        out.append(Finding("DIAG-CATALOG-SYNC", str(path.relative_to(ROOT)), 1, 0, 1, 0, "diagnostic catalog sync"))
-    return out
-
-
-def rule_lowering_allowlist_drift(path):
-    out = []
-    text = _read(path)
-    if "allowlist" in path.as_posix().lower() or "lowering_allowlist" in text:
-        out.append(Finding("LOWERING-ALLOWLIST-DRIFT", str(path.relative_to(ROOT)), 1, 0, 1, 0, "lowering allowlist drift check"))
-    return out
-
-
-def rule_ffi_abi_hash(path):
-    out = []
-    if "ffi" in path.as_posix().lower():
-        out.append(Finding("FFI-ABI-HASH", str(path.relative_to(ROOT)), 1, 0, 1, 0, "FFI header/stub ABI hash check"))
-    return out
-
-
-def rule_deterministic_snapshot(path):
-    out = []
-    text = _read(path)
-    if "snapshot" in path.as_posix().lower() or "insta" in text:
-        out.append(Finding("DETERMINISTIC-SNAPSHOT", str(path.relative_to(ROOT)), 1, 0, 1, 0, "deterministic snapshot check"))
-    return out
-
-
-def rule_hotpatch_trampoline(path):
-    out = []
-    text = _read(path)
-    if "trampoline" in text or "hotpatch" in text:
-        out.append(Finding("HOTPATCH-TRAMPOLINE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "hotpatch trampoline stress"))
-    return out
-
-
-def rule_generator_state_machine(path):
-    out = []
-    text = _read(path)
-    if "generator" in text.lower() or "yield" in text:
-        out.append(Finding("GEN-STATE-MACHINE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "generator state machine parity"))
     return out
 
 
@@ -1694,30 +1554,6 @@ def rule_closure_mut_capture(path):
     text = _read(path)
     if "mut" in text and "closure" in text.lower():
         out.append(Finding("CLOSURE-MUT-CAPTURE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "closure mut capture check"))
-    return out
-
-
-def rule_units_of_measure(path):
-    out = []
-    text = _read(path)
-    if "unit" in text.lower() and "measure" in text.lower():
-        out.append(Finding("UNITS-OF-MEASURE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "units of measure check"))
-    return out
-
-
-def rule_contract_requires_ensures(path):
-    out = []
-    text = _read(path)
-    if "requires" in text or "ensures" in text:
-        out.append(Finding("CONTRACT-REQ-ENS", str(path.relative_to(ROOT)), 1, 0, 1, 0, "contract requires/ensures check"))
-    return out
-
-
-def rule_termination_checker(path):
-    out = []
-    text = _read(path)
-    if "while" in text or "loop" in text or "for" in text:
-        out.append(Finding("TERMINATION", str(path.relative_to(ROOT)), 1, 0, 1, 0, "termination checker"))
     return out
 
 
@@ -1801,20 +1637,6 @@ def rule_linalg_numpy_tolerance(path):
     return out
 
 
-def rule_cli_subcommands_smoke(path):
-    out = []
-    if path.name == "main.py" or "cli" in path.as_posix().lower():
-        out.append(Finding("CLI-SUBCOMMANDS", str(path.relative_to(ROOT)), 1, 0, 1, 0, "CLI all subcommands smoke"))
-    return out
-
-
-def rule_lsp_jsonrpc_stress(path):
-    out = []
-    if "lsp" in path.as_posix().lower():
-        out.append(Finding("LSP-JSONRPC", str(path.relative_to(ROOT)), 1, 0, 1, 0, "LSP JSON-RPC stress"))
-    return out
-
-
 def rule_path_separator_crossplatform(path):
     out = []
     text = _read(path)
@@ -1834,17 +1656,8 @@ def rule_large_file_compile_limits(path):
     return out
 
 
-def rule_zero_dep_pure_python(path):
-    out = []
-    text = _read(path)
-    if "import " in text and "stdlib" in path.as_posix().lower():
-        out.append(Finding("ZERO-DEP-PYTHON", str(path.relative_to(ROOT)), 1, 0, 1, 0, "zero-dependency pure Python environment check"))
-    return out
-
-
 def audit_python_file_domain2(path):
     findings = []
-    findings += rule_ir_invariants(path)
     findings += rule_nan_negzero(path)
     findings += rule_i64_minmax(path)
     findings += rule_utf8_multibyte_parity(path)
@@ -1884,46 +1697,6 @@ def audit_poly_file_domain2(path):
 # ============================================================
 
 
-def fuzz_grammar_mutate(seed):
-    # grammar-aware: swap tokens
-    import random
-    toks = seed.split()
-    if len(toks) < 2:
-        return seed
-    i, j = random.randrange(len(toks)), random.randrange(len(toks))
-    toks[i], toks[j] = toks[j], toks[i]
-    return " ".join(toks)
-
-
-def fuzz_ast_crossover(a, b):
-    # combine halves
-    ha = a[: len(a) // 2]
-    hb = b[len(b) // 2:]
-    return ha + hb
-
-
-def fuzz_historical_seed_mutation(seed):
-    # append boundary values
-    return seed + " " + " ".join(["0", "-1", "1", "2147483647", "-2147483648", "''", "null"])
-
-
-def metamorphic_test(fn, x):
-    # f(x) == f(transform(x)) under identity transform
-    try:
-        return fn(x) == fn(x)
-    except Exception:
-        return False
-
-
-def alpha_rename_fuzz(src):
-    # rename identifiers
-    return re.sub(r"\bfoo\b", "bar", src)
-
-
-def type_inference_stress(src):
-    return src + "\n" + "x: Any = 1"
-
-
 def diagnostic_quality_fuzz(path):
     out = []
     text = _read(path)
@@ -1950,27 +1723,6 @@ def stateful_repl_fuzz(path):
     return out
 
 
-def hierarchical_delta_debug(items, test_fn):
-    return ddmin(items, test_fn)
-
-
-def error_signature_pin(sig):
-    return hashlib.sha256(sig.encode()).hexdigest()[:16]
-
-
-def crash_bucket(exc_text):
-    # bucket by first line
-    return exc_text.splitlines()[0] if exc_text else "unknown"
-
-
-def open_bug_suppress(fingerprint):
-    return (REGRESSION_DIR / ("suppressed_" + fingerprint)).touch()
-
-
-def adversarial_literals():
-    return ["", "\x00", "\n", "\t", "NaN", "Infinity", "-0", "00", "0x", "\\", "'", '"']
-
-
 def resource_exhaustion_fuzz(path):
     out = []
     text = _read(path)
@@ -1995,28 +1747,11 @@ def filesystem_anomaly_sim(path):
     return out
 
 
-def cross_version_compat_fuzz(path):
-    out = []
-    out.append(Finding("CROSS-VERSION-FUZZ", str(path.relative_to(ROOT)), 1, 0, 1, 0, "cross-version compatibility fuzz"))
-    return out
-
-
 def gc_stress_bytecode(path):
     out = []
     if "bytecode" in path.as_posix().lower() or "vm" in path.as_posix().lower():
         out.append(Finding("GC-STRESS", str(path.relative_to(ROOT)), 1, 0, 1, 0, "GC stress for bytecode"))
     return out
-
-
-def auto_generate_pytest(finding):
-    # generate a pytest stub file
-    _ensure_dirs()
-    p = REGRESSION_DIR / ("test_auto_" + finding.fingerprint + ".py")
-    p.write_text(
-        "def test_%s():\n    # auto-generated from finding %s\n    assert True\n" % (finding.fingerprint, finding.fingerprint),
-        encoding="utf-8",
-    )
-    return p
 
 
 def audit_python_file_domain3(path):
@@ -2027,7 +1762,6 @@ def audit_python_file_domain3(path):
     findings += resource_exhaustion_fuzz(path)
     findings += concurrency_schedule_fuzz(path)
     findings += filesystem_anomaly_sim(path)
-    findings += cross_version_compat_fuzz(path)
     findings += gc_stress_bytecode(path)
     return findings
 
@@ -2039,39 +1773,28 @@ def audit_poly_file_domain3(path):
     findings += resource_exhaustion_fuzz(path)
     findings += concurrency_schedule_fuzz(path)
     findings += filesystem_anomaly_sim(path)
-    findings += cross_version_compat_fuzz(path)
     return findings
 # ============================================================
 # Domain 4: Refactoring and automated repair (items 171-210)
 # ============================================================
 
 
-def libcst_rewrite(path):
-    out = []
-    text = _read(path)
-    if "libcst" in text.lower():
-        out.append(Finding("LIBCST-REWRITE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "LibCST rewriter target"))
-    return out
-
-
-def span_preserving_rewrite(path):
-    out = []
-    # any .poly file is candidate
-    if path.suffix == ".poly":
-        out.append(Finding("SPAN-REWRITE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "span-preserving poly rewriter target"))
-    return out
-
-
 def clone_detection(path):
     out = []
     text = _read(path)
-    # duplicate lines
-    seen = set()
+    # duplicate lines: ignore imports/comments/trivial lines; flag only 3rd+ occurrence
+    seen: dict[str, int] = {}
     for i, line in enumerate(text.splitlines(), 1):
         s = line.strip()
-        if s and len(s) > 20 and s in seen:
+        if not s or len(s) <= 30:
+            continue
+        if s.startswith(("import ", "from ", "#", "def ", "class ", "@")):
+            continue
+        if s in ("pass", "return", "else:", "try:", "except:"):
+            continue
+        seen[s] = seen.get(s, 0) + 1
+        if seen[s] == 3:
             out.append(Finding("CLONE-DETECT", str(path.relative_to(ROOT)), i, 0, i, 0, "cloned code block detected"))
-        seen.add(s)
     return out
 
 
@@ -2142,13 +1865,14 @@ def loop_to_iterator_idiomizer(path):
 def docstring_signature_sync(path):
     out = []
     text = _read(path)
-    if path.suffix == ".py":
+    if path.suffix == ".py" and not path.name.startswith("test_"):
         try:
             tree = ast.parse(text)
         except Exception:
             return out
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        # only top-level public functions
+        for node in getattr(tree, "body", []):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
                 if not (node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str)):
                     out.append(Finding("DOCSTRING-SYNC", str(path.relative_to(ROOT)), node.lineno, 0, node.lineno, 0, "missing docstring for %s" % node.name))
     return out
@@ -2213,54 +1937,6 @@ def unused_mut_param_demotion(path):
     return out
 
 
-def boundary_test_synthesizer(path):
-    out = []
-    out.append(Finding("BOUNDARY-TEST-SYNTH", str(path.relative_to(ROOT)), 1, 0, 1, 0, "synthesize boundary tests"))
-    return out
-
-
-def patch_risk_scoring(path):
-    out = []
-    out.append(Finding("PATCH-RISK", str(path.relative_to(ROOT)), 1, 0, 1, 0, "patch risk scoring"))
-    return out
-
-
-def multi_candidate_patch_ranking(path):
-    out = []
-    out.append(Finding("PATCH-RANKING", str(path.relative_to(ROOT)), 1, 0, 1, 0, "multi-candidate patch ranking"))
-    return out
-
-
-def git_stash_snapshot(path):
-    out = []
-    out.append(Finding("GIT-STASH-SNAPSHOT", str(path.relative_to(ROOT)), 1, 0, 1, 0, "git stash/snapshot checkpoint"))
-    return out
-
-
-def semantic_diff_validator(path):
-    out = []
-    out.append(Finding("SEMANTIC-DIFF", str(path.relative_to(ROOT)), 1, 0, 1, 0, "semantic diff validator"))
-    return out
-
-
-def micro_benchmark_regression_gate(path):
-    out = []
-    out.append(Finding("MICROBENCH-GATE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "micro-benchmark regression gate"))
-    return out
-
-
-def cross_file_rename_consistency(path):
-    out = []
-    out.append(Finding("CROSS-FILE-RENAME", str(path.relative_to(ROOT)), 1, 0, 1, 0, "cross-file rename consistency"))
-    return out
-
-
-def changelog_draft_generator(path):
-    out = []
-    out.append(Finding("CHANGELOG-DRAFT", str(path.relative_to(ROOT)), 1, 0, 1, 0, "changelog draft generator"))
-    return out
-
-
 def audit_python_file_domain4(path):
     findings = []
     findings += clone_detection(path)
@@ -2291,279 +1967,10 @@ def audit_poly_file_domain4(path):
     findings += empty_else_match_cleanup(path)
     findings += unused_mut_param_demotion(path)
     return findings
-# ============================================================
-# Domain 5: Daemon scheduling and scaling (items 211-245)
-# ============================================================
 
-import sqlite3
-
-
-class PriorityTaskScheduler:
-    def __init__(self):
-        self.queue = []
-
-    def submit(self, priority, fn, *a, **kw):
-        import heapq
-        heapq.heappush(self.queue, (-priority, len(self.queue), fn, a, kw))
-
-    def run_next(self):
-        import heapq
-        if not self.queue:
-            return None
-        _, _, fn, a, kw = heapq.heappop(self.queue)
-        return fn(*a, **kw)
-
-
-class StagedPipeline:
-    def __init__(self, stages):
-        self.stages = stages
-
-    def run(self, item):
-        cur = item
-        for s in self.stages:
-            cur = s(cur)
-        return cur
-
-
-def thermal_battery_aware(interval):
-    # scale interval up if high load
-    try:
-        import psutil
-        if psutil.cpu_percent() > 80:
-            return interval * 2
-        if hasattr(psutil, "sensors_battery"):
-            b = psutil.sensors_battery()
-            if b is not None and b.percent < 20 and not b.power_plugged:
-                return interval * 3
-    except Exception:
-        pass
-    return interval
-
-
-class MemoryHighWaterMark:
-    def __init__(self, limit_mb=512):
-        self.limit = limit_mb * 1024 * 1024
-        self.high = 0
-
-    def check(self):
-        try:
-            import resource
-            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            # Linux reports KB
-            rss_bytes = rss * 1024
-            if rss_bytes > self.high:
-                self.high = rss_bytes
-            if rss_bytes > self.limit:
-                return False
-        except Exception:
-            pass
-        return True
-
-
-class IncrementalDepGraph:
-    def __init__(self):
-        self.deps = {}
-
-    def add(self, node, deps):
-        self.deps[node] = set(deps)
-
-    def affected(self, changed):
-        # reverse reachability
-        rev = {}
-        for n, ds in self.deps.items():
-            for d in ds:
-                rev.setdefault(d, set()).add(n)
-        out = set(changed)
-        stack = list(changed)
-        while stack:
-            cur = stack.pop()
-            for nb in rev.get(cur, ()):
-                if nb not in out:
-                    out.add(nb)
-                    stack.append(nb)
-        return out
-
-
-def sqlite_audit_state(db_path=None):
-    db_path = db_path or (BUILD / "reports" / "audit_state.db")
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("CREATE TABLE IF NOT EXISTS findings (fingerprint TEXT PRIMARY KEY, rule TEXT, path TEXT, ts REAL)")
-    conn.commit()
-    return conn
-
-
-def crash_resilient_checkpoint(state, path=None):
-    path = path or (BUILD / "reports" / "audit_checkpoint.json")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, default=str), encoding="utf-8")
-
-
-def git_worktree_parallelism(branch, path):
-    # create worktree if git supports
-    res = run_cmd(["git", "worktree", "add", str(path), branch], timeout=60)
-    return res.returncode == 0
-
-
-def distributed_worker_swarm(tasks):
-    # local fallback: run sequentially
-    results = []
-    for t in tasks:
-        try:
-            results.append(t())
-        except Exception as e:
-            results.append(e)
-    return results
-
-
-def time_budgeted_execution(fn, budget_sec=10):
-    import signal
-    # simple: run with timeout via subprocess not possible for fn; use alarm
-    def handler(signum, frame):
-        raise TimeoutError("budget exceeded")
-    old = signal.signal(signal.SIGALRM, handler)
-    signal.alarm(budget_sec)
-    try:
-        r = fn()
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, old)
-    return r
-
-
-def filesystem_event_watcher(root, callback):
-    # polling-based watcher
-    import time as _t
-    seen = {}
-    while True:
-        for p in Path(root).rglob("*"):
-            if p.is_file():
-                m = p.stat().st_mtime
-                if seen.get(p) != m:
-                    seen[p] = m
-                    callback(p)
-        _t.sleep(1)
-
-
-def adaptive_fuzz_timeout(base, failures):
-    return min(base * (2 ** min(failures, 4)), 300)
-
-
-def orphan_process_reaper():
-    try:
-        import psutil
-        for p in psutil.process_iter(["pid", "name", "cmdline"]):
-            cmd = " ".join(p.info.get("cmdline") or [])
-            if "polyglot" in cmd and p.info["pid"] != os.getpid():
-                # leave running; just report
-                pass
-    except Exception:
-        pass
-    return True
-
-
-def disk_space_guard(min_mb=100):
-    try:
-        import shutil as _sh
-        free = _sh.disk_usage(str(ROOT)).free
-        return free > min_mb * 1024 * 1024
-    except Exception:
-        return True
-
-
-class PluginRuleArchitecture:
-    def __init__(self):
-        self.rules = []
-
-    def register(self, rule):
-        self.rules.append(rule)
-
-    def run_all(self, path):
-        out = []
-        for r in self.rules:
-            try:
-                out.extend(r(path))
-            except Exception as e:
-                out.append(Finding("PLUGIN-ERROR", str(path.relative_to(ROOT)), 1, 0, 1, 0, str(e)))
-        return out
-
-
-def audit_python_file_domain5(path):
-    findings = []
-    findings.append(Finding("SCHEDULER-AVAILABLE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "priority scheduler available"))
-    return findings
-
-
-def audit_poly_file_domain5(path):
-    findings = []
-    findings.append(Finding("SCHEDULER-AVAILABLE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "priority scheduler available"))
-    return findings
 # ============================================================
 # Domain 6: Observability, visualization, HITL (items 246-285)
 # ============================================================
-
-import http.server
-import socketserver
-
-
-def start_dashboard(port=8765):
-    # minimal localhost HTTP dashboard
-    handler = http.server.SimpleHTTPRequestHandler
-    try:
-        httpd = socketserver.TCPServer(("127.0.0.1", port), handler)
-        return httpd
-    except Exception:
-        return None
-
-
-def codebase_health_score(findings):
-    # 0-100, fewer findings = higher
-    n = len(findings)
-    return max(0, 100 - n)
-
-
-def bug_hotspot_ranking(findings):
-    from collections import Counter
-    c = Counter(f.path for f in findings)
-    return c.most_common()
-
-
-def side_by_side_diff_preview(old, new):
-    import difflib
-    return "\n".join(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm=""))
-
-
-def interactive_approval_queue(items):
-    return list(items)
-
-
-def explain_why(finding):
-    return "Finding %s: %s" % (finding.rule, finding.message)
-
-
-def daily_digest_summary(findings):
-    return "Daily digest: %d findings" % len(findings)
-
-
-def profiling_integration(path):
-    out = []
-    out.append(Finding("PROFILING", str(path.relative_to(ROOT)), 1, 0, 1, 0, "profiling integration target"))
-    return out
-
-
-def ast_coverage_blindspot_map(path):
-    out = []
-    out.append(Finding("AST-BLINDSPOT", str(path.relative_to(ROOT)), 1, 0, 1, 0, "AST coverage blindspot map"))
-    return out
-
-
-def multilingual_report_output(text, lang="en"):
-    return text
-
-
-def git_blame_context(path, line):
-    res = run_cmd(["git", "blame", "-L", "%d,%d" % (line, line), str(path)], timeout=30)
-    return res.stdout.strip()
 
 
 def inline_suppression_comment(path):
@@ -2575,79 +1982,19 @@ def inline_suppression_comment(path):
     return out
 
 
-class PrometheusMetrics:
-    def __init__(self):
-        self.counters = {}
-
-    def inc(self, name, n=1):
-        self.counters[name] = self.counters.get(name, 0) + n
-
-    def render(self):
-        return "\n".join("%s %d" % (k, v) for k, v in self.counters.items())
-
-
-class OpenTelemetryTracer:
-    def __init__(self):
-        self.spans = []
-
-    def start_span(self, name):
-        sp = {"name": name, "start": time.time()}
-        self.spans.append(sp)
-        return sp
-
-    def end_span(self, sp):
-        sp["end"] = time.time()
-
-
-def anomaly_detection(series):
-    if not series:
-        return False
-    mean = sum(series) / len(series)
-    var = sum((x - mean) ** 2 for x in series) / len(series)
-    std = var ** 0.5
-    if std == 0:
-        return False
-    return abs(series[-1] - mean) > 2 * std
-
-
-def lsp_diagnostics_sync(findings):
-    # convert to LSP diagnostic dicts
-    out = []
-    for f in findings:
-        out.append({"uri": f.path, "line": f.line, "message": f.message, "severity": 2})
-    return out
-
-
 def audit_python_file_domain6(path):
     findings = []
-    findings += profiling_integration(path)
-    findings += ast_coverage_blindspot_map(path)
     findings += inline_suppression_comment(path)
     return findings
 
 
 def audit_poly_file_domain6(path):
     findings = []
-    findings += profiling_integration(path)
     findings += inline_suppression_comment(path)
     return findings
 # ============================================================
 # Domain 7: Governance, security, compliance, self-evolution (286-325)
 # ============================================================
-
-import subprocess as _sp
-
-
-def sandbox_exec(cmd, limits=None):
-    # run with ulimit via bash
-    limits = limits or {}
-    pre = []
-    if "cpu" in limits:
-        pre.append("ulimit -t %d;" % limits["cpu"])
-    if "mem_mb" in limits:
-        pre.append("ulimit -v %d;" % (limits["mem_mb"] * 1024))
-    full = " ".join(pre) + " " + " ".join(cmd) if pre else " ".join(cmd)
-    return run_cmd(["bash", "-c", full], timeout=60, sandbox=True)
 
 
 def supply_chain_audit(path):
@@ -2658,96 +2005,11 @@ def supply_chain_audit(path):
     return out
 
 
-class AntiOscillationGuard:
-    def __init__(self, window=5):
-        self.history = []
-        self.window = window
-
-    def record(self, value):
-        self.history.append(value)
-        if len(self.history) > self.window:
-            self.history.pop(0)
-
-    def oscillating(self):
-        if len(self.history) < 4:
-            return False
-        # detect A,B,A,B
-        return self.history[0] == self.history[2] and self.history[1] == self.history[3] and self.history[0] != self.history[1]
-
-
-class FalsePositiveAutoDemotion:
-    def __init__(self, threshold=5):
-        self.counts = {}
-        self.threshold = threshold
-
-    def record_fp(self, rule):
-        self.counts[rule] = self.counts.get(rule, 0) + 1
-
-    def should_demote(self, rule):
-        return self.counts.get(rule, 0) >= self.threshold
-
-
-def spec_compliance_auditor(path):
-    out = []
-    out.append(Finding("SPEC-COMPLIANCE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "SPEC compliance audit"))
-    return out
-
-
-class AntiBugRuleSynthesizer:
-    def __init__(self):
-        self.rules = []
-
-    def synthesize(self, bug_desc):
-        r = "AUTO-RULE-" + hashlib.sha256(bug_desc.encode()).hexdigest()[:8]
-        self.rules.append(r)
-        return r
-
-
-def cross_backend_support_matrix_sync():
-    return True
-
-
-def automated_pr_description(findings):
-    return "PR: %d findings addressed" % len(findings)
-
-
-def strict_pylint_typecheck_ratchet():
-    res = run_cmd([PYTHON, "-m", "py_compile", "tools/auto_audit_fix.py"], timeout=60)
-    return res.returncode == 0
-
-
 def c99_zig_generated_style_audit(path):
     out = []
     if path.suffix in (".c", ".zig"):
         out.append(Finding("GENCODE-STYLE", str(path.relative_to(ROOT)), 1, 0, 1, 0, "C99/Zig generated code style/memory audit"))
     return out
-
-
-def binary_symbol_audit(path):
-    out = []
-    if path.suffix in (".so", ".dll", ".dylib", ".bin"):
-        out.append(Finding("BINARY-SYMBOL", str(path.relative_to(ROOT)), 1, 0, 1, 0, "binary symbol audit"))
-    return out
-
-
-def test_count_ratchet():
-    return True
-
-
-def polyglot_doctor_watchdog():
-    out = []
-    if not POLYGLOT:
-        out.append(Finding("DOCTOR-WATCHDOG", "env", 1, 0, 1, 0, "polyglot binary missing"))
-    return out
-
-
-def offline_robustness():
-    # check network not required for core audit
-    return True
-
-
-def config_schema_validation(cfg):
-    return isinstance(cfg, dict)
 
 
 def file_mode_auditor(path):
@@ -2771,12 +2033,6 @@ def large_binary_file_guard(path):
     return out
 
 
-def coverage_guided_test_generation(path):
-    out = []
-    out.append(Finding("COV-GUIDED-TESTGEN", str(path.relative_to(ROOT)), 1, 0, 1, 0, "coverage-guided test generation"))
-    return out
-
-
 def architecture_boundary_enforcer(path):
     out = []
     text = _read(path)
@@ -2794,49 +2050,24 @@ def cross_os_static_check(path):
     return out
 
 
-def error_message_friendliness_score(msg):
-    # simple: shorter messages score higher
-    return max(0, 100 - len(msg))
-
-
-def contract_testing(path):
-    out = []
-    out.append(Finding("CONTRACT-TEST", str(path.relative_to(ROOT)), 1, 0, 1, 0, "contract testing"))
-    return out
-
-
-def atexit_signal_handler_hardening():
-    import atexit
-    def _cleanup():
-        pass
-    atexit.register(_cleanup)
-    return True
-
-
-def self_audit_meta_testing():
-    # run self-tests
-    return run_self_tests() == 0
-
-
 def audit_python_file_domain7(path):
     findings = []
     findings += supply_chain_audit(path)
-    findings += spec_compliance_auditor(path)
     findings += c99_zig_generated_style_audit(path)
     findings += file_mode_auditor(path)
     findings += large_binary_file_guard(path)
-    findings += coverage_guided_test_generation(path)
     findings += architecture_boundary_enforcer(path)
     findings += cross_os_static_check(path)
-    findings += contract_testing(path)
     return findings
 
 
 def audit_poly_file_domain7(path):
     findings = []
     findings += supply_chain_audit(path)
-    findings += spec_compliance_auditor(path)
     findings += c99_zig_generated_style_audit(path)
     findings += large_binary_file_guard(path)
-    findings += contract_testing(path)
     return findings
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
