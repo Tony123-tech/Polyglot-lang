@@ -237,6 +237,7 @@ if TYPE_CHECKING:
     from api.source_map import SourceMap
 
 
+from backends.python.translator_patterns import PatternMixin
 from backends.python.translator_runtime import (
     _SAFE_BUILTINS,
     _FIXED_POINT,
@@ -678,7 +679,7 @@ from backends.python.translator_runtime import (
     __all__,
 )
 
-class Translator:
+class Translator(PatternMixin):
     def __init__(self, *, strict_names: bool = False) -> None:
         #: `check` opts in: an identifier no binder or host name explains is a
         #: diagnostic there. `compile` leaves it off because an inline-language
@@ -5319,72 +5320,10 @@ class Translator:
             pattern.col,
         )
 
-    def _pattern_text(self, pattern: Pattern) -> str:
-        if isinstance(pattern, PatIdent):
-            return pattern.name
-        if isinstance(pattern, PatWildcard):
-            return "_"
-        if isinstance(pattern, PatLiteral):
-            value = pattern.value
-            if hasattr(value, "raw"):
-                return value.raw
-            return str(getattr(value, "value", value))
-        if isinstance(pattern, PatTuple):
-            inner = ", ".join(self._pattern_text(item) for item in pattern.elems)
-            if len(pattern.elems) == 1:
-                inner += ","
-            return f"({inner})"
-        if isinstance(pattern, PatSlice):
-            return f"[{', '.join(self._pattern_text(item) for item in pattern.elems)}]"
-        if isinstance(pattern, PatOr):
-            return " | ".join(self._pattern_text(item) for item in pattern.alts)
-        if isinstance(pattern, PatBinding):
-            return f"{pattern.name} @ {self._pattern_text(pattern.inner)}"
-        if isinstance(pattern, PatRef):
-            return f"&{self._pattern_text(pattern.inner)}"
-        if isinstance(pattern, PatRest):
-            return ".."
-        if isinstance(pattern, PatEnum):
-            args = ", ".join(self._pattern_text(item) for item in pattern.args)
-            return f"{pattern.path}({args})"
-        if isinstance(pattern, PatStruct):
-            fields = ", ".join(
-                f"{name}: {self._pattern_text(child)}" for name, child in pattern.fields
-            )
-            return f"{pattern.path} {{ {fields} }}"
-        return type(pattern).__name__
 
-    def _and_pattern_tests(self, tests: list[ast.expr]) -> ast.expr:
-        if not tests:
-            return ast.Constant(value=True)
-        if len(tests) == 1:
-            return tests[0]
-        return ast.BoolOp(op=ast.And(), values=tests)
 
-    def _split_path(self, path: str) -> tuple[str | None, str]:
-        parts = path.split("::")
-        if len(parts) == 1:
-            return None, parts[0]
-        return parts[-2], parts[-1]
 
-    def _path_to_expr(self, path: str) -> ast.expr:
-        parts = path.split("::")
-        expr: ast.expr = ast.Name(
-            id=self._python_identifier(parts[0]),
-            ctx=ast.Load(),
-        )
-        for part in parts[1:]:
-            expr = ast.Attribute(
-                value=expr,
-                attr=self._python_identifier(part),
-                ctx=ast.Load(),
-            )
-        return expr
 
-    def _python_identifier(self, name: str) -> str:
-        if name in {"None", "True", "False"}:
-            return f"{name}_"
-        return name
 
     def _translate_match_body(
         self,
