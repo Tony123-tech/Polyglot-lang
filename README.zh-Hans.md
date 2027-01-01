@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=e5810137a899 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hans sha=15061f0b4a02 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -13,6 +13,10 @@
 **写一个小而带类型、带内存检查的库——然后在原本的 runtime 里调用它。
 Python、C99 和 Zig 是走出去的门，不是要你搬进去的目的地；不需要 Rust 工具链，
 不需要 `Cargo.toml`，也没有构建步骤。**
+
+## 标星历史
+
+[![Star History Chart](https://api.star-history.com/chart?repos=tony123-tech/polyglot-lang&type=date&legend=top-left)](https://www.star-history.com/?repos=tony123-tech%2Fpolyglot-lang&type=date&legend=top-left)
 
 ## 快速开始
 

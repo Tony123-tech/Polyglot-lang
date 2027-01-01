@@ -420,6 +420,12 @@ from backends.python.translator_runtime import (
     _runtime_number_clamp,
     _runtime_number_min,
     _runtime_number_max,
+    _runtime_number_checked_add,
+    _runtime_number_checked_sub,
+    _runtime_number_checked_mul,
+    _runtime_number_wrapping_add,
+    _runtime_number_wrapping_sub,
+    _runtime_number_wrapping_mul,
     _poly_slice,
     _poly_index_of,
     _poly_last_index_of,
@@ -6781,6 +6787,9 @@ class Translator(PatternMixin):
         ),
         "cbrt": ("_handle_numeric_methods", "_handle_tail_methods"),
         "ceil": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "checked_add": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "checked_mul": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "checked_sub": ("_handle_numeric_methods", "_handle_tail_methods"),
         "floor": ("_handle_numeric_methods", "_handle_tail_methods"),
         "clamp": ("_handle_numeric_methods", "_handle_tail_methods"),
         "cos": ("_handle_numeric_methods", "_handle_tail_methods"),
@@ -6871,6 +6880,9 @@ class Translator(PatternMixin):
             "_handle_tail_methods",
         ),
         "trunc": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "wrapping_add": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "wrapping_mul": ("_handle_numeric_methods", "_handle_tail_methods"),
+        "wrapping_sub": ("_handle_numeric_methods", "_handle_tail_methods"),
         "with_index": (
             "_handle_sequence_alias_methods",
             "_handle_tail_methods",
@@ -8648,6 +8660,19 @@ class Translator(PatternMixin):
         if e.method == "hypot" and len(e.args) == 1:
             return host("hypot", [recv, *translated()])
         if e.method in ("min", "max") and len(e.args) == 1:
+            return helper(f"_number_{e.method}", [recv, *translated()])
+        if (
+            e.method
+            in (
+                "checked_add",
+                "checked_sub",
+                "checked_mul",
+                "wrapping_add",
+                "wrapping_sub",
+                "wrapping_mul",
+            )
+            and len(e.args) == 1
+        ):
             return helper(f"_number_{e.method}", [recv, *translated()])
         if e.method == "to_string_base" and len(e.args) == 1:
             return helper("_number_to_base", [recv, *translated()])
@@ -11256,7 +11281,13 @@ class Translator(PatternMixin):
             and len(expr.func.segments) == 1
         ):
             return self._function_return_types.get(expr.func.segments[0])
-        if isinstance(expr, MethodCall) and expr.method in {"pop", "next"}:
+        if isinstance(expr, MethodCall) and expr.method in {
+            "pop",
+            "next",
+            "checked_add",
+            "checked_sub",
+            "checked_mul",
+        }:
             return "Option"
         if isinstance(expr, Path) and expr.segments[:1] == ["HashMap"]:
             return "HashMap"
@@ -12198,6 +12229,8 @@ def compile_rust(program: Program) -> dict:
 def translate_rust(program: Program) -> ast.Module:
     """Translate a parsed Rust Program to a Python ast.Module (no exec)."""
     return Translator().translate_program(program)
+
+
 # -- selenium expansion host helpers (part 1) --
 def _host_selenium_back(handle):
     record = _SELENIUM_BROWSERS.get(int(handle))

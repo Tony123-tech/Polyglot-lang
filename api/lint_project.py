@@ -12,7 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from api.callgraph import build, functions
-from api.lint import Warning, inline_hints, unused_bindings  # pylint: disable=redefined-builtin  # project warning type, not builtin Warning
+from api.lint import (  # pylint: disable=redefined-builtin  # project warning type, not builtin Warning
+    Warning,
+    inline_hints,
+    unused_bindings,
+)
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 

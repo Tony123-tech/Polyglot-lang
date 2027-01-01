@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=e5810137a899 -->
+<!-- md-i18n-meta: source=README.md lang=zh-Hant sha=15061f0b4a02 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -9,6 +9,10 @@
 ![Tests](https://img.shields.io/badge/tests-6534%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
+
+## 星星歷史
+
+[![Star History Chart](https://api.star-history.com/chart?repos=tony123-tech/polyglot-lang&type=date&legend=top-left)](https://www.star-history.com/?repos=tony123-tech%2Fpolyglot-lang&type=date&legend=top-left)
 
 **寫一個細少、有型別、有記憶體檢查嘅函式庫——然後喺你原本嘅 runtime 呼叫佢。
 Python、C99 同 Zig 係走出去嘅門，唔係要你搬過去嘅目的地；唔需要 Rust 工具鏈、
