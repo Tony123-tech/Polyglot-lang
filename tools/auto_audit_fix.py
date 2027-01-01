@@ -160,7 +160,7 @@ def run_cmd(
                 resource.setrlimit(
                     resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024)
                 )
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
         preexec = _limit
@@ -213,7 +213,7 @@ def load_cache() -> dict:
     if CACHE_FILE.exists():
         try:
             return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError, UnicodeError):
             return {}
     return {}
 
@@ -741,7 +741,7 @@ async def _async_polyglot_one(path: Path) -> list[Finding]:
                     err.decode(errors="replace").strip()[:200],
                 )
             )
-    except Exception:
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         pass
     # hoist check (best-effort)
     try:
@@ -762,7 +762,7 @@ async def _async_polyglot_one(path: Path) -> list[Finding]:
                         "POLYGLOT-HOIST", str(path.relative_to(ROOT)), 1, 0, 1, 0, msg
                     )
                 )
-    except Exception:
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         pass
     return out
 
@@ -947,7 +947,7 @@ def run_affected_tests(path: Path) -> bool:
         try:
             if stem in tf.read_text(encoding="utf-8"):
                 candidates.append(tf)
-        except Exception:
+        except (OSError, UnicodeError):
             pass
     if not candidates:
         return True
@@ -1391,7 +1391,7 @@ def periodic_cleanup() -> None:
         if p.is_file():
             try:
                 p.unlink()
-            except Exception:
+            except OSError:
                 pass
 
 
@@ -1472,7 +1472,7 @@ def throttle() -> None:
             time.sleep(1)
         if psutil.virtual_memory().percent > 85:
             time.sleep(2)
-    except Exception:
+    except (OSError, RuntimeError, ValueError):
         pass
 
 
@@ -1513,7 +1513,7 @@ def run_self_tests() -> int:
     for f in (tmp, tpath, ppath):
         try:
             f.unlink()
-        except Exception:
+        except OSError:
             pass
     print(f"self-tests: {'PASS' if failures == 0 else 'FAIL'} ({failures} failures)")
     return failures
@@ -2893,7 +2893,7 @@ def rule_large_file_compile_limits(path):
                     "large file compile limits",
                 )
             )
-    except Exception:
+    except OSError:
         pass
     return out
 
@@ -3379,7 +3379,7 @@ def file_mode_auditor(path):
                     "unexpected executable bit on .py",
                 )
             )
-    except Exception:
+    except OSError:
         pass
     return out
 
@@ -3399,7 +3399,7 @@ def large_binary_file_guard(path):
                     "large/binary file guard",
                 )
             )
-    except Exception:
+    except OSError:
         pass
     return out
 

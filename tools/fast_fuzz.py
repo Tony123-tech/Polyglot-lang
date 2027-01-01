@@ -60,7 +60,7 @@ if __name__ == "__main__":
 
 from compiler.analysis.const_fold import ConstFoldError, fold_constants
 from compiler.analysis.interpolation import expand_inline_args
-from compiler.core.include_expander import expand_includes
+from compiler.core.include_expander import IncludeError, expand_includes
 from compiler.core.lexer import Lexer, LexError
 from compiler.core.parser import ParseError, Parser
 from compiler.lowering import driver
@@ -585,7 +585,7 @@ def _run_case_body(spec: tuple[int, str, str, str, tuple[str, ...]]) -> Outcome:
         _parsed = Parser(Lexer(source).lex()).parse_program()
         try:
             _parsed = expand_includes(_parsed, Path("fuzz.poly").resolve())
-        except Exception:  # noqa: S110
+        except (IncludeError, OSError, UnicodeError, ValueError):  # noqa: S110
             pass
         program = expand_inline_args(_parsed)
     except (ParseError, LexError) as error:
@@ -1463,7 +1463,7 @@ class Report:
             try:
                 if datetime.date.fromisoformat(expiry) < datetime.date.today():
                     return False
-            except Exception:  # noqa: S110
+            except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110
                 pass
         features = rule.get("features")
         if features is not None and getattr(candidate, "feature", "") not in features:
@@ -1727,7 +1727,7 @@ def _write_artifacts(
         lines.append(f"- missing: {len(_missing)}")
         for label in _missing:
             lines.append(f"  - {label}")
-    except Exception:  # noqa: S110
+    except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110
         pass
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return directory / "report.md"

@@ -385,7 +385,7 @@ class FrameEvalMigrator:
                         pinned_frames=patch.pinned_frames,
                         migrated_locals=patch.migrated_locals,
                     )
-                except Exception:  # noqa: S110 - telemetry is diagnostic-only
+                except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry is diagnostic-only
                     pass
                 return patch
         except BaseException:
@@ -462,7 +462,7 @@ class FrameEvalMigrator:
                     restored=restored,
                     already_rolled_back=patch.rolled_back and restored == 0,
                 )
-            except Exception:  # noqa: S110 - telemetry is diagnostic-only
+            except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry is diagnostic-only
                 pass
             return restored
 
