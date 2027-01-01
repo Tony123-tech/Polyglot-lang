@@ -1,3 +1,5 @@
+"""Tests for the Python translator facade imports."""
+
 from backends.python import translator as facade
 
 

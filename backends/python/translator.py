@@ -684,6 +684,7 @@ from backends.python.translator_runtime import (
     __all__,
 )
 
+
 class Translator:
     def __init__(self, *, strict_names: bool = False) -> None:
         #: `check` opts in: an identifier no binder or host name explains is a
@@ -12290,6 +12291,8 @@ def compile_rust(program: Program) -> dict:
 def translate_rust(program: Program) -> ast.Module:
     """Translate a parsed Rust Program to a Python ast.Module (no exec)."""
     return Translator().translate_program(program)
+
+
 # -- selenium expansion host helpers (part 1) --
 def _host_selenium_back(handle):
     record = _SELENIUM_BROWSERS.get(int(handle))
