@@ -5150,7 +5150,13 @@ class Translator(PatternMixin):
                 merged[name] = value
             return ast.BoolOp(op=ast.Or(), values=tests), merged
         if isinstance(pat, PatEnum):
-            enum_name, variant = self._split_path(pat.path)
+            parts = self._split_path(pat.path)
+            if len(parts) == 1:
+                enum_name = None
+                variant = parts[0]
+            else:
+                enum_name = parts[0]
+                variant = parts[-1]
             comparator: ast.expr
             if enum_name is not None:
                 comparator = ast.Attribute(

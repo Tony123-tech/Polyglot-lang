@@ -19,10 +19,10 @@ def test_pattern_text():
         }
     }
     '''
-    tree = facade.compile_rust(facade.parse(code))
+    tree = facade.parse(facade.lex(code))
     result = facade.Translator().translate_program(tree)
     # Run a basic compile to ensure it doesn't error.
-    compile(result)
+    compile(result, "<test>", "exec")
 
 
 def test_and_pattern_tests():
