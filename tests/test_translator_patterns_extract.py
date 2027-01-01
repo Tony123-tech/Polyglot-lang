@@ -53,3 +53,15 @@ def test_python_identifier():
     t = facade.Translator()
     result = t._python_identifier("my-name")
     assert result == "my_name"
+
+
+def test_builtin_option_result_pattern():
+    """The built-in Option/Result pattern lookup is inherited from the mixin."""
+    t = facade.Translator()
+    assert t._builtin_option_result_pattern("Option::Some", None) == ("Option", "Some")
+    assert t._builtin_option_result_pattern("Err", "Result") == ("Result", "Err")
+    assert t._builtin_option_result_pattern("Maybe::Some", None) is None
+    subject = ast.Name(id="v", ctx=ast.Load())
+    test = t._option_result_variant_test("Option", "Some", subject)
+    assert isinstance(test, ast.BoolOp)
+    assert "isinstance" in ast.dump(test)

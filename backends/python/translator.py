@@ -4787,66 +4787,6 @@ class Translator(PatternMixin):
     ) -> ast.expr | None:
         return self._pattern_test_bindings(pat, subject)[0]
 
-    def _builtin_option_result_pattern(
-        self,
-        path: str,
-        scrutinee_type: str | None,
-    ) -> tuple[str, str] | None:
-        """Return the built-in Option/Result variant described by ``path``.
-
-        Bare ``Some``/``None``/``Ok``/``Err`` arms are treated as the built-in
-        prelude variants unless the scrutinee is statically known to be a
-        different enum. User enums can always use a qualified pattern such as
-        ``Maybe::Some(x)``.
-        """
-        parts = path.split("::")
-        variant = parts[-1]
-        if len(parts) >= 2:
-            qualifier = parts[-2]
-            if qualifier == "Option" and variant in {"Some", "None"}:
-                return "Option", variant
-            if qualifier == "Result" and variant in {"Ok", "Err"}:
-                return "Result", variant
-            return None
-        if variant in {"Some", "None"} and scrutinee_type in {None, "Option"}:
-            return "Option", variant
-        if variant in {"Ok", "Err"} and scrutinee_type in {None, "Result"}:
-            return "Result", variant
-        return None
-
-    def _option_result_variant_test(
-        self,
-        container: str,
-        variant: str,
-        subject: ast.expr,
-    ) -> ast.expr:
-        method = {
-            ("Option", "Some"): "is_some",
-            ("Option", "None"): "is_none",
-            ("Result", "Ok"): "is_ok",
-            ("Result", "Err"): "is_err",
-        }[(container, variant)]
-        type_name = "_OptionTypes" if container == "Option" else f"_{container}"
-        return ast.BoolOp(
-            op=ast.And(),
-            values=[
-                ast.Call(
-                    func=ast.Name(id="isinstance", ctx=ast.Load()),
-                    args=[subject, ast.Name(id=type_name, ctx=ast.Load())],
-                    keywords=[],
-                ),
-                ast.Call(
-                    func=ast.Attribute(
-                        value=subject,
-                        attr=method,
-                        ctx=ast.Load(),
-                    ),
-                    args=[],
-                    keywords=[],
-                ),
-            ],
-        )
-
     def _pattern_test_bindings(
         self,
         pat: Pattern,
