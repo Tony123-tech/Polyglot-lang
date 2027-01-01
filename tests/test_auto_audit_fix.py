@@ -65,37 +65,14 @@ def test_ddmin():
 def test_known_rule_names_has_core_rules():
     names = set(mod._known_rule_names())
     assert "AB-079" in names
-    assert "CLONE-DETECT" in names
-    assert "DOCSTRING-SYNC" in names
+    assert "CLONE-DETECT" not in names
+    assert "DOCSTRING-SYNC" not in names
 
 
-def test_clone_detection_ignores_trivial_and_needs_three(tmp_path):
-    p = tmp_path / "x.py"
-    line = "value = compute_something_long(alpha, beta)"
-    p.write_text(f"import os\n{line}\n{line}\n", encoding="utf-8")
-    assert not mod.clone_detection(p)
-    p.write_text(f"{line}\n{line}\n{line}\n", encoding="utf-8")
-    assert len(mod.clone_detection(p)) == 1
 
 
-def test_docstring_sync_skips_tests_and_private(tmp_path):
-    src = "def _private():\n    pass\n\ndef public():\n    pass\n"
-    p = tmp_path / "module_x.py"
-    p.write_text(src, encoding="utf-8")
-    findings = mod.docstring_signature_sync(p)
-    assert [f.message for f in findings] == ["missing docstring for public"]
-    tp = tmp_path / "test_module.py"
-    tp.write_text(src, encoding="utf-8")
-    assert not mod.docstring_signature_sync(tp)
 
 
-def test_duplicate_branch_flags_only_equal_bodies(tmp_path):
-    same = tmp_path / "same.py"
-    same.write_text("if flag:\n    work()\nelse:\n    work()\n", encoding="utf-8")
-    assert len(mod.duplicate_branch_merger(same)) == 1
-    other = tmp_path / "other.py"
-    other.write_text("if flag:\n    work()\nelse:\n    stop()\n", encoding="utf-8")
-    assert not mod.duplicate_branch_merger(other)
 
 
 def test_div_zero_ignores_strings_and_comments(tmp_path):
@@ -122,18 +99,5 @@ def test_unused_mut_param_skips_self_and_strings(tmp_path):
     assert len(mod.unused_mut_param_demotion(p)) == 1
 
 
-def test_magic_number_ignores_strings(tmp_path):
-    p = tmp_path / "x.py"
-    p.write_text('line = "page = 4096"\n', encoding="utf-8")
-    assert not mod.magic_number_extractor(p)
-    p.write_text("page = 4096\n", encoding="utf-8")
-    assert len(mod.magic_number_extractor(p)) == 1
 
 
-def test_comprehension_only_flags_poly(tmp_path):
-    py = tmp_path / "x.py"
-    py.write_text("values = [x for x in items]\n", encoding="utf-8")
-    assert not mod.rule_comprehension_lowering(py)
-    poly = tmp_path / "x.poly"
-    poly.write_text("let ys = [x for x in items];\n", encoding="utf-8")
-    assert len(mod.rule_comprehension_lowering(poly)) == 1

@@ -1803,6 +1803,14 @@ class _ExpressionInferrer:
             if value_arg is not None:
                 self._infer(value_arg, env, receiver.args[0])
             return _atomic("()")
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name == "String"
+            and call.method in {"push", "push_str"}
+        ):
+            for arg in call.args:
+                self._infer(arg, env)
+            return _atomic("()")
         for arg in call.args:
             self._infer(arg, env)
         if (
@@ -1843,6 +1851,14 @@ class _ExpressionInferrer:
             return _atomic("bool")
         if call.method in {"to_string", "trim", "to_uppercase", "to_lowercase"}:
             return _atomic("String")
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name == "String"
+            and call.method in {"push", "push_str"}
+        ):
+            for arg in call.args:
+                self._infer(arg, env)
+            return _atomic("()")
         if call.method == "clone":
             return receiver
         if (

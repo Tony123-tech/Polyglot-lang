@@ -2828,6 +2828,10 @@ def _runtime_string_insert_str(value, index, part):
     return value[:position] + part + value[position:]
 
 
+def _runtime_string_push(value, character):
+    return value + character
+
+
 def _runtime_string_insert(value, index, character):
     position = _string_char_index(value, index)
     return value[:position] + character + value[position:]
@@ -2889,6 +2893,7 @@ _STRING_MUTATORS = frozenset(
         "retain",
         "split_off",
         "truncate",
+        "push",
     }
 )
 _STRING_VALUE_MUTATORS = frozenset({"remove", "split_off"})
@@ -6677,6 +6682,7 @@ def _runtime_namespace(target_width: int | None = None) -> dict:
     ns["_string_replace_range"] = _runtime_string_replace_range
     ns["_string_insert_str"] = _runtime_string_insert_str
     ns["_string_insert"] = _runtime_string_insert
+    ns["_string_push"] = _runtime_string_push
     ns["_string_remove"] = _runtime_string_remove
     ns["_string_truncate"] = _runtime_string_truncate
     ns["_string_split_at"] = _runtime_string_split_at
@@ -7283,6 +7289,7 @@ __all__ = [
     "_runtime_string_replace_range",
     "_runtime_string_insert_str",
     "_runtime_string_insert",
+    "_runtime_string_push",
     "_runtime_string_remove",
     "_runtime_string_truncate",
     "_runtime_string_split_at",

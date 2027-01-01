@@ -1946,6 +1946,12 @@ class Monomorphizer:
             return receiver.args[0]
         if call.method == "clone":
             return receiver
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name == "String"
+            and call.method in {"push", "push_str"}
+        ):
+            return _atomic_type("()")
         return None
 
     def _block_type(

@@ -8261,6 +8261,11 @@ class Translator(PatternMixin):
                     self.translate_expr(e.args[1]),
                 ],
             )
+        if e.method == "push" and len(e.args) == 1:
+            return call(
+                "_string_push",
+                [recv, self.translate_expr(e.args[0])],
+            )
         if e.method == "insert_str" and len(e.args) == 2:
             return call(
                 "_string_insert_str",
