@@ -38,6 +38,11 @@ BUILD = ROOT / "build"
 REPORTS = BUILD / "reports"
 LOCK_FILE = BUILD / "auto_audit_fix.lock"
 CACHE_FILE = BUILD / "reports" / "auto_audit_cache.json"
+
+# Pre-compiled regexes (performance): hoisted to module load.
+_RE_CLONE_LET_MUT = re.compile(r"let\s+mut\s+(\w+)\s*=\s*(\w+)\.clone\(\)")
+_RE_CLONE_ANY = re.compile(r"\.clone\(\)")
+_RE_CLONE_SUB = re.compile(r"(\w+)\.clone\(\)")
 JSONL_LOG = BUILD / "reports" / "audit_daemon.jsonl"
 TEXT_LOG = BUILD / "reports" / "auto_audit_evolution.log"
 TEXT_LOG_325 = BUILD / "reports" / "auto_audit_evolution_325.log"
@@ -462,7 +467,7 @@ def rule_poly_redundant_clone(path: Path) -> list[Finding]:
     out: list[Finding] = []
     text = _read(path)
     for i, line in enumerate(text.splitlines(), 1):
-        m = re.search(r"let\s+mut\s+(\w+)\s*=\s*(\w+)\.clone\(\)", line)
+        m = _RE_CLONE_LET_MUT.search(line)
         if m:
             out.append(
                 Finding(
@@ -637,7 +642,7 @@ def rule_poly_redundant_clone_str(path: Path) -> list[Finding]:
     out: list[Finding] = []
     text = _read(path)
     for i, line in enumerate(text.splitlines(), 1):
-        if re.search(r"\.clone\(\)", line) and re.search(
+        if _RE_CLONE_ANY.search(line) and re.search(
             r"String|HashMap|HashSet", line
         ):
             out.append(
@@ -916,7 +921,7 @@ def try_fix_redundant_clone(path: Path, finding: Finding) -> bool:
     if not dirty_guard(path):
         return False
     text = path.read_text(encoding="utf-8")
-    new_text = re.sub(r"(\w+)\.clone\(\)", r"\1", text)
+    new_text = _RE_CLONE_SUB.sub(r"\1", text)
     if new_text == text:
         return False
     path.write_text(new_text, encoding="utf-8")
