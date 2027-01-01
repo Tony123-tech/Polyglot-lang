@@ -1271,7 +1271,7 @@ class CCodeGen:
                                 mut_ptr.append(index)
                             else:
                                 ptr_params.append(index)
-                        elif inner in SCALAR_C_TYPES.values():
+                        elif inner in SCALAR_C_TYPES.values() or inner == STRING_C_TYPE:
                             params.append(inner)
                             scalar_ref.append(index)
                             if param.ty.mutable:
@@ -4725,6 +4725,8 @@ class CCodeGen:
         if isinstance(node, A.MacroCall):
             if node.path == "asm":
                 return self._asm(node)
+            if node.path == "format":
+                return self._format_macro(node)
             raise C99UnsupportedError(f"`{node.path}!` macro", node.line)
         if isinstance(node, A.MethodCall):
             return self._method_call(node)
@@ -4913,6 +4915,10 @@ class CCodeGen:
             return rendered
         if receiver_type == STRING_C_TYPE:
             if node.method == "to_string" and not node.args:
+                return receiver
+            if node.method == "as_bytes" and not node.args:
+                return receiver
+            if node.method == "clone" and not node.args:
                 return receiver
             if node.method == "len" and not node.args:
                 return f"strlen({receiver})"
@@ -5127,6 +5133,10 @@ class CCodeGen:
 
     def _vec_index(self, node: A.Index) -> str:
         receiver_type = self._infer(node.receiver)
+        if receiver_type == STRING_C_TYPE:
+            receiver = self._expr(node.receiver)
+            idx = self._expr(node.index)
+            return f"((long long)(unsigned char)({receiver}[{idx}]))"
         if self._is_array_type(receiver_type):
             length = self._array_length_of(receiver_type)
             receiver = self._expr(node.receiver)
@@ -5229,6 +5239,50 @@ class CCodeGen:
         fields = self._structs[name]
         inits = ", ".join(f".f{i} = {e}" for i, e in enumerate(elems))
         return f"(({ct}){{ {inits} }})"
+
+    def _format_macro(self, node: A.MacroCall) -> str:
+        if not node.args or not isinstance(node.args[0], A.LitStr):
+            raise C99UnsupportedError("`format!` with a non-literal format string", node.line)
+        template = node.args[0].value
+        args = node.args[1:]
+        # Escape percent signs so snprintf treats them as literals.
+        template = template.replace("%", "%%")
+        specifiers: list[str] = []
+        for arg in args:
+            ct = self._infer(arg)
+            if ct == "long long" or ct in SCALAR_C_TYPES.values():
+                if ct == "double" or ct == "float":
+                    specifiers.append("%g")
+                elif ct == "_Bool":
+                    specifiers.append("%d")
+                else:
+                    specifiers.append("%lld")
+            elif ct == STRING_C_TYPE:
+                specifiers.append("%s")
+            else:
+                raise C99UnsupportedError(
+                    f"`format!` argument of unsupported type `{ct}`", node.line
+                )
+        parts = template.split("{}")
+        if len(parts) - 1 != len(specifiers):
+            raise C99UnsupportedError(
+                "`format!` placeholder/argument count mismatch", node.line
+            )
+        fmt_parts: list[str] = []
+        for i, part in enumerate(parts):
+            fmt_parts.append(part)
+            if i < len(specifiers):
+                fmt_parts.append(specifiers[i])
+        c_fmt = "".join(fmt_parts)
+        c_args = [self._expr(a) for a in args]
+        args_str = (", " + ", ".join(c_args)) if c_args else ""
+        self._counter += 1
+        tmp = f"_fmt{self._counter}"
+        return (
+            f"({{ char *{tmp} = (char *)malloc(4096); "
+            f"snprintf({tmp}, 4096, {_c_string_literal(c_fmt)}{args_str}); "
+            f"{tmp}; }})"
+        )
 
     def _field(self, node: A.Field) -> str:
         receiver_type = self._infer(node.receiver)
@@ -5995,7 +6049,10 @@ class CCodeGen:
                         f"parameter of `{name}`",
                         arg.line,
                     )
-                if var is not None and var.c_type in SCALAR_C_TYPES.values():
+                if var is not None and (
+                    var.c_type in SCALAR_C_TYPES.values()
+                    or var.c_type == STRING_C_TYPE
+                ):
                     if not isinstance(arg, A.Unary):
                         raise C99UnsupportedError(
                             f"passing `{target.name}` by move to the borrowed "
@@ -6095,6 +6152,10 @@ class CCodeGen:
             if result_ct is not None and result_ct in self._results:
                 return self._results[result_ct][0]
             return None
+        if isinstance(node, A.MacroCall):
+            if node.path == "format":
+                return STRING_C_TYPE
+            return None
         if isinstance(node, A.Yield):
             return C_TYPES["i64"]
         if (
@@ -6118,6 +6179,14 @@ class CCodeGen:
         if isinstance(node, A.MethodCall):
             if node.method == "to_string" and not node.args:
                 return STRING_C_TYPE
+            if node.method == "as_bytes" and not node.args:
+                recv = self._infer(node.receiver)
+                if recv == STRING_C_TYPE:
+                    return STRING_C_TYPE
+            if node.method == "clone" and not node.args:
+                recv = self._infer(node.receiver)
+                if recv == STRING_C_TYPE:
+                    return STRING_C_TYPE
             receiver_type = self._infer(node.receiver)
             container = self._container_of(receiver_type)
             if container is not None:
