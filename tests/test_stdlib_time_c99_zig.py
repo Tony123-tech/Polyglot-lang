@@ -262,3 +262,116 @@ def test_c99_time_invalid_date(tmp_path: Path) -> None:
     )
     completed = _run(source, tmp_path, "c99")
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
+
+
+# ---------------------------------------------------------------------------
+# C99 unsupported diagnostics
+# ---------------------------------------------------------------------------
+
+
+def _c99_diagnostic(source: str, tmp_path: Path) -> str:
+    completed = _run(source, tmp_path, "c99")
+    assert completed.returncode != 0, (completed.stdout, completed.stderr)
+    return completed.stderr
+
+
+def test_c99_diag_elapsed(tmp_path: Path) -> None:
+    if shutil.which("cc") is None and shutil.which("gcc") is None:
+        import pytest
+
+        pytest.skip("no C compiler")
+    src = (
+        'include!("std:time");\n'
+        "fn main() -> i64 {\n"
+        "let i = Instant::now().unwrap();\n"
+        "let _ = i.elapsed();\n"
+        "0\n}\n"
+    )
+    err = _c99_diagnostic(src, tmp_path)
+    assert "unsupported" in err.lower() or "C99Unsupported" in err
+
+
+def test_c99_diag_civil_date(tmp_path: Path) -> None:
+    if shutil.which("cc") is None and shutil.which("gcc") is None:
+        import pytest
+
+        pytest.skip("no C compiler")
+    src = (
+        'include!("std:time");\n'
+        "fn main() -> i64 {\n"
+        "let r = DateTime::from_ymd_hms(2026, 12, 26, 14, 6, 42);\n"
+        "match r {\n"
+        "    Ok(dt) => DateTime__year(dt),\n"
+        "    Err(_) => -1,\n"
+        "}\n"
+        "}\n"
+    )
+    err = _c99_diagnostic(src, tmp_path)
+    assert "unsupported" in err.lower() or "C99Unsupported" in err
+
+
+
+
+# ---------------------------------------------------------------------------
+# Zig edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_zig_time_leap_year_and_invalid_date(tmp_path: Path) -> None:
+    if shutil.which("zig") is None:
+        import pytest
+
+        pytest.skip("zig not on PATH")
+    _expect(
+        'include!("std:time");\n'
+        "fn main() -> i64 {\n"
+        "let dt = DateTime::from_ymd_hms(2024, 2, 29, 0, 0, 0).unwrap();\n"
+        'println!("{}", dt.month());\n'
+        'println!("{}", dt.day());\n'
+        "let r = DateTime::from_ymd_hms(2023, 2, 29, 0, 0, 0);\n"
+        "match r {\n"
+        "    Ok(_) => println!(\"bad\"),\n"
+        "    Err(_) => println!(\"ok\"),\n"
+        "}\n"
+        "0\n}\n",
+        "zig",
+        tmp_path,
+        ["2", "29", "ok"],
+    )
+
+
+def test_zig_time_tz_offset_roundtrip(tmp_path: Path) -> None:
+    if shutil.which("zig") is None:
+        import pytest
+
+        pytest.skip("zig not on PATH")
+    _expect(
+        'include!("std:time");\n'
+        "fn main() -> i64 {\n"
+        "let dt = DateTime::from_ymd_hms(2026, 12, 26, 14, 6, 42).unwrap();\n"
+        "let off = dt.with_offset(120).unwrap();\n"
+        "let s = off.to_iso_string();\n"
+        'println!("{}", s);\n'
+        "0\n}\n",
+        "zig",
+        tmp_path,
+        ["2026-12-26T16:06:42.000+02:00"],
+    )
+
+
+def test_zig_time_checked_add_duration_overflow(tmp_path: Path) -> None:
+    if shutil.which("zig") is None:
+        import pytest
+
+        pytest.skip("zig not on PATH")
+    source = (
+        'include!("std:time");\n'
+        "fn main() -> i64 {\n"
+        "let dt = DateTime::from_timestamp_ms(9223372036854775807);\n"
+        "let d = duration_ms(1);\n"
+        "let _ = dt.checked_add_duration(d).unwrap();\n"
+        "0\n}\n"
+    )
+    _expect_failure(source, "zig", tmp_path)
+
+
