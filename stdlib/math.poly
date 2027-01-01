@@ -346,3 +346,148 @@ pub fn is_positive(x: i64) -> bool {
 pub fn sign_f64(x: f64) -> f64 {
     if x < 0.0 { -1.0 } else if x > 0.0 { 1.0 } else { 0.0 }
 }
+
+//==========================================================================
+// Batch 2: extra numeric helpers (no shift operators)
+//==========================================================================
+pub fn bit_count_i64(x: i64) -> i64 {
+    let mut v = x;
+    if v < 0 { v = 0 - v; }
+    let mut count = 0;
+    while v > 0 {
+        if v % 2 != 0 { count = count + 1; }
+        v = v / 2;
+    }
+    count
+}
+
+pub fn trailing_zeros_i64(x: i64) -> i64 {
+    if x == 0 { return 64; }
+    let mut v = x;
+    let mut count = 0;
+    while v % 2 == 0 {
+        v = v / 2;
+        count = count + 1;
+        if count >= 64 { break; }
+    }
+    count
+}
+
+pub fn leading_zeros_i64(x: i64) -> i64 {
+    if x == 0 { return 64; }
+    let mut v = x;
+    if v < 0 { v = 0 - v; }
+    // find highest set bit via doubling
+    let mut hi = 1;
+    let mut lz = 63;
+    while hi <= v && lz > 0 {
+        hi = hi * 2;
+        lz = lz - 1;
+    }
+    if v == 0 { 64 } else { lz }
+}
+
+pub fn log10_f64(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    ln_f64(x) / 2.302585092994046
+}
+
+pub fn ln_f64(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    let mut y = x;
+    let mut k = 0.0;
+    while y >= 2.0 { y = y / 2.0; k = k + 1.0; }
+    while y < 1.0 { y = y * 2.0; k = k - 1.0; }
+    let t = y - 1.0;
+    let mut term = t;
+    let mut sum = 0.0;
+    let mut i = 1;
+    let mut sign = 1.0;
+    while i <= 40 {
+        sum = sum + sign * term / (i as f64);
+        term = term * t;
+        sign = 0.0 - sign;
+        i = i + 1;
+    }
+    sum + k * 0.6931471805599453
+}
+
+pub fn log2_f64(x: f64) -> f64 {
+    ln_f64(x) / 0.6931471805599453
+}
+
+pub fn pow_f64(base: f64, exp: f64) -> f64 {
+    if base <= 0.0 { return 0.0; }
+    exp_f64(exp * ln_f64(base))
+}
+
+pub fn sin_f64(x: f64) -> f64 {
+    let mut y = x;
+    let pi = 3.141592653589793;
+    let two_pi = 6.283185307179586;
+    while y > pi { y = y - two_pi; }
+    while y < -pi { y = y + two_pi; }
+    let mut term = y;
+    let mut sum = y;
+    let mut i = 1;
+    while i <= 12 {
+        term = term * (0.0 - y * y) / (((2 * i) * (2 * i + 1)) as f64);
+        sum = sum + term;
+        i = i + 1;
+    }
+    sum
+}
+
+pub fn cos_f64(x: f64) -> f64 {
+    let pi2 = 1.5707963267948966;
+    sin_f64(x + pi2)
+}
+
+pub fn tan_f64(x: f64) -> f64 {
+    let c = cos_f64(x);
+    if c == 0.0 { return 0.0; }
+    sin_f64(x) / c
+}
+
+pub fn min_f643(a: f64, b: f64, c: f64) -> f64 {
+    let ab = if a < b { a } else { b };
+    if ab < c { ab } else { c }
+}
+
+pub fn max_f643(a: f64, b: f64, c: f64) -> f64 {
+    let ab = if a > b { a } else { b };
+    if ab > c { ab } else { c }
+}
+
+pub fn cbrt_f64(x: f64) -> f64 {
+    if x == 0.0 { return 0.0; }
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let ax = abs_f64(x);
+    let mut guess = if ax < 1.0 { 1.0 } else { ax };
+    let mut i = 0;
+    while i < 60 {
+        guess = (2.0 * guess + ax / (guess * guess)) / 3.0;
+        i = i + 1;
+    }
+    sign * guess
+}
+
+pub fn is_finite_f64(x: f64) -> bool {
+    x == x && x - x == 0.0
+}
+
+pub fn i64_to_f64(x: i64) -> f64 {
+    x as f64
+}
+
+pub fn f64_to_i64(x: f64) -> i64 {
+    x as i64
+}
+
+pub fn bool_to_i64(b: bool) -> i64 {
+    if b { 1 } else { 0 }
+}
+
+pub fn i64_to_bool(x: i64) -> bool {
+    x != 0
+}
