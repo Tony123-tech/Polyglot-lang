@@ -743,13 +743,16 @@ impl Image {
         parts.push(format!("P3\n{} {}\n255\n", self.width, self.height));
         let mut y = 0;
         while y < self.height {
+            // Assemble one row at a time so the per-pixel writes stay grouped.
+            let mut row: Vec<String> = Vec::new();
             let mut x = 0;
             while x < self.width {
                 let c = self.get(x, y);
-                parts.push(format!("{} {} {} ", c.r, c.g, c.b));
+                row.push(format!("{} {} {} ", c.r, c.g, c.b));
                 x = x + 1;
             }
-            parts.push("\n".to_string());
+            row.push("\n".to_string());
+            parts.push(row.join("".to_string()));
             y = y + 1;
         }
         parts.join("".to_string())
