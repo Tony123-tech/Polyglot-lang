@@ -1870,11 +1870,11 @@ impl ReVm {
                     if sp < count {
                         let mut same = false;
                         if fold {
-                            if re_lower_char(self.chars[sp as usize]) == self.insts[pc as usize].ch {
+                            if re_lower_char(self.chars[sp as usize]) == self.insts[pc as usize].ch.chars()[0] {
                                 same = true;
                             }
                         } else {
-                            if self.chars[sp as usize].to_string() == self.insts[pc as usize].ch {
+                            if self.chars[sp as usize] == self.insts[pc as usize].ch.chars()[0] {
                                 same = true;
                             }
                         }
@@ -2285,11 +2285,11 @@ impl Regex {
         }
         let mut k: i64 = 0;
         while k < plen {
-            let mut probe = machine.chars[(start + k) as usize].to_string();
+            let mut probe = machine.chars[(start + k) as usize];
             if fold {
-                probe = re_lower_char(machine.chars[(start + k) as usize]).to_string();
+                probe = re_lower_char(probe);
             }
-            if probe != self.lead[k as usize] {
+            if probe != self.lead[k as usize].chars()[0] {
                 return true;
             }
             k = k + 1;
@@ -2316,11 +2316,11 @@ impl Regex {
                 } else {
                     let mut k: i64 = 0;
                     while k < plen {
-                        let mut probe = machine.chars[(start + k) as usize].to_string();
+                        let mut probe = machine.chars[(start + k) as usize];
                         if fold {
-                            probe = re_lower_char(machine.chars[(start + k) as usize]).to_string();
+                            probe = re_lower_char(probe);
                         }
-                        if probe != self.lead[k as usize] {
+                        if probe != self.lead[k as usize].chars()[0] {
                             possible = false;
                             break;
                         }
