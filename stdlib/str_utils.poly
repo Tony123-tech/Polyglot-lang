@@ -533,3 +533,115 @@ pub fn is_blank(text: String) -> bool {
 pub fn ensure_not_empty(text: String, fallback: String) -> String {
     if text.is_empty() { fallback } else { text }
 }
+
+//==========================================================================
+// Batch 2: string helpers
+//==========================================================================
+pub fn reverse_words(text: String) -> String {
+    let ws = text.split_whitespace();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = ws.len();
+    while i > 0 {
+        i = i - 1;
+        parts.push(ws[i].clone());
+    }
+    parts.join(" ".to_string())
+}
+
+pub fn to_snake_case(text: String) -> String {
+    let chars = text.chars();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        let lower = c.to_lowercase().to_string();
+        if c == c.to_uppercase() && c != lower && i > 0 {
+            parts.push("_".to_string());
+        }
+        parts.push(lower);
+        i = i + 1;
+    }
+    parts.join("".to_string())
+}
+
+pub fn to_upper_snake(text: String) -> String {
+    to_snake_case(text).to_uppercase()
+}
+
+pub fn count_char(text: String, target: String) -> i64 {
+    count_byte(text, target)
+}
+
+pub fn has_upper(text: String) -> bool {
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        if c != c.to_lowercase().to_string() && c == c.to_uppercase().to_string() { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn has_lower(text: String) -> bool {
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        if c != c.to_uppercase().to_string() && c == c.to_lowercase().to_string() { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn has_digit_str(text: String) -> bool {
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        if c >= "0" && c <= "9" { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn strip_prefix(text: String, prefix: String) -> String {
+    remove_prefix(text, prefix)
+}
+
+pub fn strip_suffix(text: String, suffix: String) -> String {
+    remove_suffix(text, suffix)
+}
+
+pub fn split_at(text: String, index: i64) -> (String, String) {
+    let total = text.chars().len() as i64;
+    let mut i = index;
+    if i < 0 { i = 0; }
+    if i > total { i = total; }
+    (char_slice(text.clone(), 0, i), char_slice(text, i, total))
+}
+
+pub fn repeat_char(ch: String, n: usize) -> String {
+    ch.repeat(n)
+}
+
+pub fn is_whitespace_text(text: String) -> bool {
+    if text.is_empty() { return true; }
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        if c != " " && c != "\t" && c != "\n" && c != "\r" { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn partition_text(text: String, sep: String) -> (String, String) {
+    let idx = find_char_index(text.clone(), sep.clone()).unwrap_or(0) as i64;
+    split_at(text, idx)
+}
+
+pub fn count_occurrences_str(text: String, needle: String) -> i64 {
+    count_substring(text, needle)
+}

@@ -491,3 +491,6 @@ pub fn bool_to_i64(b: bool) -> i64 {
 pub fn i64_to_bool(x: i64) -> bool {
     x != 0
 }
+
+pub fn is_zero(x: i64) -> bool { x == 0 }
+pub fn is_one(x: i64) -> bool { x == 1 }

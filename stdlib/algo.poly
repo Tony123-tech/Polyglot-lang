@@ -908,3 +908,142 @@ pub fn chunk(values: Vec<i64>, size: usize) -> Vec<Vec<i64>> {
     }
     out
 }
+
+//==========================================================================
+// Batch 2: sequence helpers
+//==========================================================================
+pub fn all_positive(values: Vec<i64>) -> bool {
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] <= 0 { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn all_negative(values: Vec<i64>) -> bool {
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] >= 0 { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn count_positive(values: Vec<i64>) -> i64 {
+    let mut c = 0;
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] > 0 { c = c + 1; }
+        i = i + 1;
+    }
+    c
+}
+
+pub fn count_negative(values: Vec<i64>) -> i64 {
+    let mut c = 0;
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] < 0 { c = c + 1; }
+        i = i + 1;
+    }
+    c
+}
+
+pub fn running_min(values: Vec<i64>) -> Vec<i64> {
+    let mut out: Vec<i64> = [].to_vec();
+    if values.is_empty() { return out; }
+    let mut best = values[0];
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] < best { best = values[i]; }
+        out.push(best);
+        i = i + 1;
+    }
+    out
+}
+
+pub fn running_sum(values: Vec<i64>) -> Vec<i64> {
+    prefix_sum(values)
+}
+
+pub fn sort_descending(mut out: Vec<i64>) -> Vec<i64> {
+    out.sort();
+    out.reverse();
+    out
+}
+
+pub fn flatten_vecs(values: Vec<Vec<i64>>) -> Vec<i64> {
+    let mut out: Vec<i64> = [].to_vec();
+    let mut i = 0;
+    while i < values.len() {
+        let mut j = 0;
+        while j < values[i].len() {
+            out.push(values[i][j]);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    out
+}
+
+pub fn frequencies(values: Vec<i64>) -> Vec<(i64, i64)> {
+    // returns pairs (value, count) in first-occurrence order
+    let mut out: Vec<(i64, i64)> = [].to_vec();
+    let mut i = 0;
+    while i < values.len() {
+        let v = values[i];
+        // check if already in out
+        let mut found = false;
+        let mut k = 0;
+        while k < out.len() {
+            if out[k].0 == v { found = true; break; }
+            k = k + 1;
+        }
+        if !found {
+            let mut c = 0;
+            let mut j = 0;
+            while j < values.len() {
+                if values[j] == v { c = c + 1; }
+                j = j + 1;
+            }
+            out.push((v, c));
+        }
+        i = i + 1;
+    }
+    out
+}
+
+pub fn max_pair(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    let n = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut out: Vec<i64> = [].to_vec();
+    let mut i = 0;
+    while i < n {
+        let m = if a[i] > b[i] { a[i] } else { b[i] };
+        out.push(m);
+        i = i + 1;
+    }
+    out
+}
+
+pub fn min_pair(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    let n = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut out: Vec<i64> = [].to_vec();
+    let mut i = 0;
+    while i < n {
+        let m = if a[i] < b[i] { a[i] } else { b[i] };
+        out.push(m);
+        i = i + 1;
+    }
+    out
+}
+
+pub fn count_if_positive_prefix(values: Vec<i64>) -> i64 {
+    let mut c = 0;
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] > 0 { c = c + 1; } else { break; }
+        i = i + 1;
+    }
+    c
+}
