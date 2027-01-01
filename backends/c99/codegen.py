@@ -2080,11 +2080,8 @@ class CCodeGen:
         for stmt in body.stmts:
             if isinstance(stmt, A.LetStmt) and stmt.pattern is not None and getattr(
                 stmt.pattern, "name", None
-            ):
-                if self._node_allocates_string(stmt.value):
-                    owned_locals.add(stmt.pattern.name)
-            if isinstance(stmt, A.ExprStmt):
-                pass
+            ) and self._node_allocates_string(stmt.value):
+                owned_locals.add(stmt.pattern.name)
         if body.tail is not None:
             if self._node_allocates_string(body.tail):
                 return True
@@ -3614,11 +3611,7 @@ class CCodeGen:
             # (e.g. to_iso_string's conditional result).
             free_old = ""
             if isinstance(stmt.target, A.Ident):
-                var = None
-                for scope in reversed(self._scopes):
-                    if stmt.target.name in scope:
-                        var = scope[stmt.target.name]
-                        break
+                var = self._lookup_local(stmt.target.name)
                 if var is not None and var.owned_string and not var.moved:
                     free_old = f"__poly_drop_owned_String(&{var.c_name}); "
             return [f"{indent}{free_old}{self._lvalue(stmt.target)} = {self._expr(stmt.value)};"]
@@ -5331,19 +5324,34 @@ class CCodeGen:
             if i < len(specifiers):
                 fmt_parts.append(specifiers[i])
         c_fmt = "".join(fmt_parts)
-        c_args = [self._expr(a) for a in args]
-        args_str = (", " + ", ".join(c_args)) if c_args else ""
         self._counter += 1
         tmp = f"_fmt{self._counter}"
+        # Owned string arguments (e.g. pad2 results) are evaluated into
+        # temporaries and freed after use, so they do not leak.
+        owned_temps: list[tuple[str, str]] = []
+        rendered_args: list[str] = []
+        for i, arg in enumerate(args):
+            expr = self._expr(arg)
+            if self._node_allocates_string(arg):
+                tname = f"_fa{self._counter}_{i}"
+                owned_temps.append((tname, expr))
+                rendered_args.append(tname)
+            else:
+                rendered_args.append(expr)
+        args_str = (", " + ", ".join(rendered_args)) if rendered_args else ""
         # Correctly sized allocation: measure first, then allocate exactly.
         # Returned buffer is owned by the caller (freed at scope exit when bound
-        # to a `let`), so to_iso_string does not leak on repeated calls.
+        # to a `let`).
+        decls = "".join(f"char *{t} = {e}; " for t, e in owned_temps)
+        frees = "".join(f"free({t}); " for t, _ in owned_temps)
         return (
             f"({{ "
+            f"{decls}"
             f"int {tmp}_n = snprintf(NULL, 0, {_c_string_literal(c_fmt)}{args_str}); "
             f"if ({tmp}_n < 0) {tmp}_n = 0; "
             f"char *{tmp} = (char *)malloc((size_t){tmp}_n + 1); "
             f"snprintf({tmp}, (size_t){tmp}_n + 1, {_c_string_literal(c_fmt)}{args_str}); "
+            f"{frees}"
             f"{tmp}; "
             f"}})"
         )
