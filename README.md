@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-6534%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-7084%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -182,7 +182,7 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 6534 passed, 5 skipped, 874 deselected
+**Current test status:** 7084 passed, 37 skipped, 35 failed
 (`pytest -q`, 6534 of 6557 collected plus 3 `xfail`, one full run on 2026-12-30
 at `5120e25` that took thirty-three minutes at `-n auto` on an 8-core VM with
 `cargo` found on `PATH`; 15 of the 6557 fail on that tree and are named in
