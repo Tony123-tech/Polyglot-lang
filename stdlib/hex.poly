@@ -2,17 +2,13 @@
 
 pub fn hex_encode(data: Vec<u8>) -> String {
     let digits = "0123456789abcdef".chars();
-    let mut out = String::new();
+    let mut parts: Vec<String> = Vec::new();
     for byte in data {
         let value = byte as i64;
-        out = format!(
-            "{}{}{}",
-            out,
-            digits[(value / 16) as usize].to_string(),
-            digits[(value % 16) as usize].to_string()
-        );
+        parts.push(digits[(value / 16) as usize].to_string());
+        parts.push(digits[(value % 16) as usize].to_string());
     }
-    out
+    parts.join("".to_string())
 }
 
 pub fn hex_encode_upper(data: Vec<u8>) -> String {

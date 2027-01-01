@@ -10,6 +10,7 @@
 // Python side `SecretDrop.__str__` and `__format__` return `<redacted>`.
 
 include!("std:base64");
+include!("std:path");
 
 trait Display {
     fn to_display(&self) -> String;
@@ -72,37 +73,36 @@ pub fn format_many_with<T: Display>(values: Vec<T>, sep: String, end: String) ->
     format!("{}{}", format_many(values, sep), end)
 }
 
-pub fn format_padded<T: Display>(value: T, width: i64, pad: String) -> String {
-    let text = format!("{}", value);
+fn format_pad(text: String, width: i64, pad: String, align: i64) -> String {
     let size = text.chars().len() as i64;
     if size >= width { return text; }
     let fill = if pad.is_empty() { " ".to_string() } else { pad };
     let padding = width - size;
-    format!("{}{}", fill.repeat(padding as usize), text)
+    if align == 0 {
+        format!("{}{}", fill.repeat(padding as usize), text)
+    } else if align == 1 {
+        format!("{}{}", text, fill.repeat(padding as usize))
+    } else {
+        let left = padding / 2;
+        let right = padding - left;
+        format!("{}{}{}", fill.repeat(left as usize), text, fill.repeat(right as usize))
+    }
+}
+
+pub fn format_padded<T: Display>(value: T, width: i64, pad: String) -> String {
+    format_pad(format!("{}", value), width, pad, 0)
 }
 
 pub fn format_aligned_left<T: Display>(value: T, width: i64) -> String {
-    let text = format!("{}", value);
-    let size = text.chars().len() as i64;
-    if size >= width { return text; }
-    format!("{}{}", text, " ".repeat((width - size) as usize))
+    format_pad(format!("{}", value), width, " ".to_string(), 1)
 }
 
 pub fn format_aligned_right<T: Display>(value: T, width: i64) -> String {
-    let text = format!("{}", value);
-    let size = text.chars().len() as i64;
-    if size >= width { return text; }
-    format!("{}{}", " ".repeat((width - size) as usize), text)
+    format_pad(format!("{}", value), width, " ".to_string(), 0)
 }
 
 pub fn format_centered<T: Display>(value: T, width: i64) -> String {
-    let text = format!("{}", value);
-    let size = text.chars().len() as i64;
-    if size >= width { return text; }
-    let padding = width - size;
-    let left = padding / 2;
-    let right = padding - left;
-    format!("{}{}{}", " ".repeat(left as usize), text, " ".repeat(right as usize))
+    format_pad(format!("{}", value), width, " ".to_string(), 2)
 }
 
 pub fn format_zero_padded(value: i64, width: i64) -> String {
@@ -729,7 +729,9 @@ pub fn format_set<T: Display>(values: Vec<T>) -> String {
 pub fn format_stack<T: Display>(values: Vec<T>) -> String { format_list(values, ", ".to_string()) }
 pub fn format_queue<T: Display>(values: Vec<T>) -> String { format_list(values, ", ".to_string()) }
 
+// STUB: not implemented beyond identity.
 pub fn format_tree(node: String, depth: i64) -> String { node }
+// STUB: not implemented beyond identity.
 pub fn format_tree_ascii(node: String, depth: i64) -> String { node }
 
 pub fn format_table(rows: Vec<Vec<String>>) -> String {
@@ -774,6 +776,7 @@ pub fn format_table(rows: Vec<Vec<String>>) -> String {
     lines.join("\n".to_string())
 }
 
+// STUB: not implemented.
 pub fn format_table_bordered(rows: Vec<Vec<String>>) -> String {
     let base = format_table(rows.clone());
     // wrap not full; return base
@@ -977,65 +980,17 @@ pub fn format_path_join(parts: Vec<String>) -> String {
     }
     out.join("".to_string())
 }
-pub fn format_path_basename(path: String) -> String {
-    let parts = path.split("/");
-    if parts.is_empty() { return path; }
-    parts[parts.len() - 1].clone()
-}
-pub fn format_path_dirname(path: String) -> String {
-    let chars = path.chars();
-    let mut idx: i64 = -1;
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '/' { idx = i as i64; }
-        i = i + 1;
-    }
-    if idx < 0 { return ".".to_string(); }
-    let mut out = "".to_string();
-    let mut j = 0;
-    while j < idx {
-        out = out + chars[j as usize].to_string();
-        j = j + 1;
-    }
-    if out.is_empty() { ".".to_string() } else { out }
-}
-pub fn format_path_extension(path: String) -> String {
-    let base = format_path_basename(path);
-    let chars = base.chars();
-    let mut idx: i64 = -1;
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '.' { idx = i as i64; }
-        i = i + 1;
-    }
-    if idx < 0 { return "".to_string(); }
-    let mut out = "".to_string();
-    let mut j = idx + 1;
-    while j < chars.len() as i64 {
-        out = out + chars[j as usize].to_string();
-        j = j + 1;
-    }
-    out
-}
-pub fn format_path_stem(path: String) -> String {
-    let base = format_path_basename(path);
-    let chars = base.chars();
-    let mut idx: i64 = -1;
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '.' { idx = i as i64; }
-        i = i + 1;
-    }
-    if idx < 0 { return base; }
-    let mut out = "".to_string();
-    let mut j = 0;
-    while j < idx {
-        out = out + chars[j as usize].to_string();
-        j = j + 1;
-    }
-    out
-}
+// Delegates to std:path::basename (normalizes backslashes first; fmt's old
+// helper split on '/' only). Edge difference: Windows spellings.
+pub fn format_path_basename(path: String) -> String { path::basename(path) }
+// Delegates to std:path::dirname.
+pub fn format_path_dirname(path: String) -> String { path::dirname(path) }
+// Delegates to std:path::extension.
+pub fn format_path_extension(path: String) -> String { path::extension(path) }
+// Delegates to std:path::stem.
+pub fn format_path_stem(path: String) -> String { path::stem(path) }
 pub fn format_path_normalize(path: String) -> String { path.replace("\\", "/") }
+// STUB: not implemented beyond returning target.
 pub fn format_path_relative(base: String, target: String) -> String { target }
 pub fn format_path_absolute(path: String) -> String { path }
 pub fn format_path_escape_windows(path: String) -> String { path.replace("/", "\\") }
@@ -1139,6 +1094,7 @@ pub fn format_identifier_suffix(text: String, suffix: String) -> String { text +
 
 // ---- G. debug ----
 pub fn format_debug_value<T: Debug>(value: T) -> String { format!("{:?}", value) }
+// STUB: not implemented beyond placeholder.
 pub fn format_debug_type<T>(value: T) -> String { "value".to_string() }
 pub fn format_debug_size<T>(value: T) -> String { "0".to_string() }
 pub fn format_debug_addr<T>(value: T) -> String { "0x0".to_string() }

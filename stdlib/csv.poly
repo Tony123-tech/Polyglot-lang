@@ -27,7 +27,7 @@ fn csv_parse_rows(text: String, split_newlines: bool) -> Vec<Vec<String>> {
     let chars = text.chars();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut fields: Vec<String> = Vec::new();
-    let mut current = String::new();
+    let mut current_parts: Vec<String> = Vec::new();
     let mut quoted = false;
     let mut row_had_chars = false;
     let mut i = 0;
@@ -36,45 +36,45 @@ fn csv_parse_rows(text: String, split_newlines: bool) -> Vec<Vec<String>> {
         if quoted {
             if c == "\"" {
                 if i + 1 < chars.len() && chars[i + 1].to_string() == "\"" {
-                    current = format!("{}\"", current);
+                    current_parts.push("\"".to_string());
                     i = i + 1;
                 } else {
                     quoted = false;
                 }
             } else {
-                current = format!("{}{}", current, c);
+                current_parts.push(c);
             }
         } else if c == "\"" {
             quoted = true;
             row_had_chars = true;
         } else if c == "," {
-            fields.push(current);
-            current = String::new();
+            fields.push(current_parts.join("".to_string()));
+            current_parts = Vec::new();
             row_had_chars = true;
         } else if split_newlines && (c == "\n" || c == "\r") {
             if c == "\r" && i + 1 < chars.len() && chars[i + 1].to_string() == "\n" {
                 i = i + 1;
             }
             if row_had_chars {
-                fields.push(current);
+                fields.push(current_parts.join("".to_string()));
                 rows.push(fields);
             }
             fields = Vec::new();
-            current = String::new();
+            current_parts = Vec::new();
             row_had_chars = false;
         } else {
-            current = format!("{}{}", current, c);
+            current_parts.push(c);
             row_had_chars = true;
         }
         i = i + 1;
     }
     if split_newlines {
         if row_had_chars || fields.len() > 0 {
-            fields.push(current);
+            fields.push(current_parts.join("".to_string()));
             rows.push(fields);
         }
     } else {
-        fields.push(current);
+        fields.push(current_parts.join("".to_string()));
         rows.push(fields);
     }
     rows
