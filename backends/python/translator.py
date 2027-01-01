@@ -8549,6 +8549,8 @@ class Translator(PatternMixin):
         """
         if self._is_vec_expr(e.receiver) or self._is_string_expr(e.receiver):
             return None
+        if self._known_expr_type(e.receiver) in ("Duration", "DateTime"):
+            return None
 
         def helper(name: str, args: list[ast.expr]) -> ast.expr:
             return ast.Call(
@@ -11235,10 +11237,13 @@ class Translator(PatternMixin):
         if isinstance(expr, MethodCall) and expr.method in {
             "pop",
             "next",
-            "checked_add",
-            "checked_sub",
-            "checked_mul",
         }:
+            return "Option"
+        if (
+            isinstance(expr, MethodCall)
+            and expr.method in {"checked_add", "checked_sub", "checked_mul"}
+            and self._known_expr_type(expr.receiver) not in ("Duration", "DateTime")
+        ):
             return "Option"
         if isinstance(expr, Path) and expr.segments[:1] == ["HashMap"]:
             return "HashMap"
