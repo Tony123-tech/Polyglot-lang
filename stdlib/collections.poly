@@ -322,13 +322,12 @@ impl Counter {
     // still needed afterwards. Keys already present have their counts added,
     // and new keys keep the order they arrive in.
     // O(other.len() * self.len()).
-    pub fn merge(&mut self, other: Counter) {
-        let keys = other.keys();
-        let counts = other.values();
-        let mut i = 0;
-        while i < keys.len() {
-            self.add_many(keys[i].clone(), counts[i]);
-            i = i + 1;
+    pub fn merge(&mut self, mut other: Counter) {
+        // Take ownership of `other`'s elements instead of cloning them.
+        while !other.names.is_empty() {
+            let key = other.names.remove(0);
+            let count = other.counts.remove(0);
+            self.add_many(key, count);
         }
     }
 }

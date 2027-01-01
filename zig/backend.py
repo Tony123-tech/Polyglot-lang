@@ -2557,7 +2557,15 @@ fn PolyVec(comptime T: type) type {
             if inferred_value != "void":
                 annotation = f": {inferred_value}"
 
-        if isinstance(pattern, (PatTuple, PatStruct)):
+        if isinstance(pattern, PatTuple):
+            tmp = safe_name
+            self.emit(f"const {tmp} = {value};")
+            for idx, elem in enumerate(pattern.elems):
+                elem_name = (
+                    elem.name if isinstance(elem, (PatIdent, PatBinding)) else f"_f{idx}"
+                )
+                self.emit(f"{keyword} {elem_name} = {tmp}.@\"{idx}\";")
+        elif isinstance(pattern, PatStruct):
             tuple_pattern = self._emit_pattern(pattern, binding=True)
             self.emit(f"{keyword} {tuple_pattern}{annotation} = {value};")
         else:
@@ -2576,6 +2584,7 @@ fn PolyVec(comptime T: type) type {
             not statement.mutable
             and name not in {"_", ""}
             and name not in self._fn_used_names
+            and not isinstance(pattern, PatTuple)
         ):
             self.emit(f"_ = {safe_name};")
         if inferred == "*PgGen":
@@ -3311,33 +3320,39 @@ fn PolyVec(comptime T: type) type {
         if isinstance(pattern, PatEnum):
             return self._emit_path_text(pattern.path, switch_pattern=True)
         if isinstance(pattern, PatTuple):
-            items = ", ".join(self._emit_pattern(item) for item in pattern.elems)
+            items = ", ".join(
+                self._emit_pattern(item, binding=binding) for item in pattern.elems
+            )
             return f".{{ {items} }}"
         if isinstance(pattern, PatStruct):
             fields = ", ".join(
-                f".{name} = {self._emit_pattern(value)}"
+                f".{name} = {self._emit_pattern(value, binding=binding)}"
                 for name, value in pattern.fields
             )
             if pattern.rest:
                 fields = f"{fields}, .." if fields else ".."
             return f".{{ {fields} }}"
         if isinstance(pattern, PatOr):
-            return ", ".join(self._emit_pattern(alt) for alt in pattern.alts)
+            return ", ".join(
+                self._emit_pattern(alt, binding=binding) for alt in pattern.alts
+            )
         if isinstance(pattern, PatRange):
             start = self._emit_expr(pattern.start) if pattern.start else ""
             end = self._emit_expr(pattern.end) if pattern.end else ""
             operator = "..." if pattern.inclusive else ".."
             return f"{start}{operator}{end}"
         if isinstance(pattern, PatBinding):
-            return self._emit_pattern(pattern.inner)
+            return self._emit_pattern(pattern.inner, binding=binding)
         if isinstance(pattern, PatRef):
-            return self._emit_pattern(pattern.inner)
+            return self._emit_pattern(pattern.inner, binding=binding)
         if isinstance(pattern, PatRest):
             return ".."
         if isinstance(pattern, PatSlice):
             return (
                 ".{ "
-                + ", ".join(self._emit_pattern(item) for item in pattern.elems)
+                + ", ".join(
+                    self._emit_pattern(item, binding=binding) for item in pattern.elems
+                )
                 + " }"
             )
         if isinstance(pattern, PatConst):
@@ -4021,8 +4036,7 @@ fn PolyVec(comptime T: type) type {
                 return receiver
         if method in {"to_string", "clone", "as_str", "as_bytes"}:
             if (
-                method == "clone"
-                and receiver_type.startswith("*")
+                receiver_type.startswith("*")
                 and "fn" not in receiver_type
             ):
                 return f"({receiver}).*"
@@ -6047,10 +6061,26 @@ fn _poly_ascii_lower(c: u21) u21 {
     return c;
 }
 
+fn __time_now_ms() i64 {
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.REALTIME, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1000000);
+}
+
+fn __time_now_ns() i64 {
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.REALTIME, &ts);
+    return @as(i64, ts.sec) * 1000000000 + @as(i64, ts.nsec);
+}
+
 fn __time_monotonic_ms() i64 {
+    return @divTrunc(__time_monotonic_ns(), 1000000);
+}
+
+fn __time_monotonic_ns() i64 {
     var ts: std.os.linux.timespec = undefined;
     _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.MONOTONIC, &ts);
-    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1000000);
+    return @as(i64, ts.sec) * 1000000000 + @as(i64, ts.nsec);
 }
 
 fn __time_sleep_ms(milliseconds: i64) void {

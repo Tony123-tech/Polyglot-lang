@@ -743,13 +743,16 @@ impl Image {
         parts.push(format!("P3\n{} {}\n255\n", self.width, self.height));
         let mut y = 0;
         while y < self.height {
+            // Assemble one row at a time so the per-pixel writes stay grouped.
+            let mut row: Vec<String> = Vec::new();
             let mut x = 0;
             while x < self.width {
                 let c = self.get(x, y);
-                parts.push(format!("{} {} {} ", c.r, c.g, c.b));
+                row.push(format!("{} {} {} ", c.r, c.g, c.b));
                 x = x + 1;
             }
-            parts.push("\n".to_string());
+            row.push("\n".to_string());
+            parts.push(row.join("".to_string()));
             y = y + 1;
         }
         parts.join("".to_string())
@@ -1053,10 +1056,15 @@ impl Font {
         }
     }
 
-    // Linear in the number of glyphs. That is the builtin 95 (and no more than
-    // a few hundred for a loaded face); a face with thousands of glyphs wants a
-    // sorted table and a binary search instead.
+    // O(1) for the ASCII range the builtin face covers; fall back to a linear
+    // scan only for out-of-range or custom (non-contiguous) code points.
     fn lookup(&self, code: i64) -> i64 {
+        if code >= 32 && code <= 126 {
+            let idx = code - 32;
+            if idx < self.glyphs.len() as i64 && self.glyphs[idx as usize].code == code {
+                return idx;
+            }
+        }
         let mut i = 0;
         while i < self.glyphs.len() {
             if self.glyphs[i].code == code { return i as i64; }

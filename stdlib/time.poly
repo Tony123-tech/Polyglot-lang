@@ -31,6 +31,9 @@ impl Duration {
         Duration { millis: value }
     }
 
+    // Wrapping constructors (existing behavior). Valid inputs avoid overflow:
+    // from_secs: |value| <= 9223372036854775, from_mins: |value| <= 153722867280912,
+    // from_hours: |value| <= 2562047788015, from_days: |value| <= 106751991167.
     pub fn from_secs(value: i64) -> Duration {
         Duration { millis: value * 1000 }
     }
@@ -45,6 +48,66 @@ impl Duration {
 
     pub fn from_days(value: i64) -> Duration {
         Duration { millis: value * 86400000 }
+    }
+
+    pub fn from_secs_checked(value: i64) -> Result<Duration, TimeError> {
+        if value > I64_MAX / 1000 || value < I64_MIN / 1000 {
+            return Err(TimeError::Overflow);
+        }
+        Ok(Duration { millis: value * 1000 })
+    }
+
+    pub fn checked_from_secs(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_secs_checked(value)
+    }
+
+    pub fn try_from_secs(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_secs_checked(value)
+    }
+
+    pub fn from_mins_checked(value: i64) -> Result<Duration, TimeError> {
+        if value > I64_MAX / 60000 || value < I64_MIN / 60000 {
+            return Err(TimeError::Overflow);
+        }
+        Ok(Duration { millis: value * 60000 })
+    }
+
+    pub fn checked_from_mins(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_mins_checked(value)
+    }
+
+    pub fn try_from_mins(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_mins_checked(value)
+    }
+
+    pub fn from_hours_checked(value: i64) -> Result<Duration, TimeError> {
+        if value > I64_MAX / 3600000 || value < I64_MIN / 3600000 {
+            return Err(TimeError::Overflow);
+        }
+        Ok(Duration { millis: value * 3600000 })
+    }
+
+    pub fn checked_from_hours(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_hours_checked(value)
+    }
+
+    pub fn try_from_hours(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_hours_checked(value)
+    }
+
+    pub fn from_days_checked(value: i64) -> Result<Duration, TimeError> {
+        if value > I64_MAX / 86400000 || value < I64_MIN / 86400000 {
+            return Err(TimeError::Overflow);
+        }
+        Ok(Duration { millis: value * 86400000 })
+    }
+
+    pub fn checked_from_days(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_days_checked(value)
+    }
+
+    pub fn try_from_days(value: i64) -> Result<Duration, TimeError> {
+        Duration::from_days_checked(value)
     }
 
     pub fn as_millis(&self) -> i64 {
@@ -203,7 +266,28 @@ impl DateTime {
         if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
             return Err(TimeError::InvalidTime);
         }
-        let ms = days_from_civil(year, month, day) * 86400000 + hour * 3600000 + minute * 60000 + second * 1000;
+        let days = days_from_civil(year, month, day);
+        // Guard against i64 overflow in the millisecond conversion.
+        if days > I64_MAX / 86400000 || days < I64_MIN / 86400000 {
+            return Err(TimeError::Overflow);
+        }
+        let base = days * 86400000;
+        let mut ms = base;
+        let add_hour = hour * 3600000;
+        let add_min = minute * 60000;
+        let add_sec = second * 1000;
+        if (add_hour > 0 && ms > I64_MAX - add_hour) || (add_hour < 0 && ms < I64_MIN - add_hour) {
+            return Err(TimeError::Overflow);
+        }
+        ms = ms + add_hour;
+        if (add_min > 0 && ms > I64_MAX - add_min) || (add_min < 0 && ms < I64_MIN - add_min) {
+            return Err(TimeError::Overflow);
+        }
+        ms = ms + add_min;
+        if (add_sec > 0 && ms > I64_MAX - add_sec) || (add_sec < 0 && ms < I64_MIN - add_sec) {
+            return Err(TimeError::Overflow);
+        }
+        ms = ms + add_sec;
         Ok(DateTime { timestamp_ms: ms, offset_mins: 0 })
     }
 
@@ -300,13 +384,13 @@ impl DateTime {
             pad2((rem % 60000) / 1000),
             pad3(rem % 1000)
         );
-        if self.offset_mins == 0 {
-            format!("{}Z", base)
-        } else {
+        let mut result = format!("{}Z", base);
+        if self.offset_mins != 0 {
             let sign = if self.offset_mins < 0 { "-" } else { "+" };
             let off = if self.offset_mins < 0 { -self.offset_mins } else { self.offset_mins };
-            format!("{}{}{}:{}", base, sign, pad2(off / 60), pad2(off % 60))
+            result = format!("{}{}{}:{}", base, sign, pad2(off / 60), pad2(off % 60));
         }
+        result
     }
 
     pub fn parse_iso(input: String) -> Result<DateTime, TimeError> {
@@ -323,18 +407,18 @@ impl DateTime {
         if len - idx < 20 {
             return Err(TimeError::InvalidFormat);
         }
-        let year = parse_digits(&input, idx, 4)? * year_sign;
+        let year = parse_digits(input.clone(), idx, 4)? * year_sign;
         if byte_at(&input, idx + 4) != 45 || byte_at(&input, idx + 7) != 45 || byte_at(&input, idx + 10) != 84 {
             return Err(TimeError::InvalidFormat);
         }
         if byte_at(&input, idx + 13) != 58 || byte_at(&input, idx + 16) != 58 {
             return Err(TimeError::InvalidFormat);
         }
-        let month = parse_digits(&input, idx + 5, 2)?;
-        let day = parse_digits(&input, idx + 8, 2)?;
-        let hour = parse_digits(&input, idx + 11, 2)?;
-        let minute = parse_digits(&input, idx + 14, 2)?;
-        let second = parse_digits(&input, idx + 17, 2)?;
+        let month = parse_digits(input.clone(), idx + 5, 2)?;
+        let day = parse_digits(input.clone(), idx + 8, 2)?;
+        let hour = parse_digits(input.clone(), idx + 11, 2)?;
+        let minute = parse_digits(input.clone(), idx + 14, 2)?;
+        let second = parse_digits(input.clone(), idx + 17, 2)?;
 
         let mut pos = idx + 19;
         let mut millis: i64 = 0;
@@ -368,12 +452,16 @@ impl DateTime {
             if pos + 6 != len || byte_at(&input, pos + 3) != 58 {
                 return Err(TimeError::InvalidFormat);
             }
-            let off_h = parse_digits(&input, pos + 1, 2)?;
-            let off_m = parse_digits(&input, pos + 4, 2)?;
+            let off_h = parse_digits(input.clone(), pos + 1, 2)?;
+            let off_m = parse_digits(input.clone(), pos + 4, 2)?;
             if off_m > 59 {
                 return Err(TimeError::InvalidOffset);
             }
-            offset_mins = (if tz_byte == 45 { -1 } else { 1 }) * (off_h * 60 + off_m);
+            let mut tz_sign = 1;
+            if tz_byte == 45 {
+                tz_sign = -1;
+            }
+            offset_mins = tz_sign * (off_h * 60 + off_m);
             if offset_mins < -840 || offset_mins > 840 {
                 return Err(TimeError::InvalidOffset);
             }
@@ -411,11 +499,11 @@ fn is_ascii_digit(b: i64) -> bool {
     b >= 48 && b <= 57
 }
 
-fn parse_digits(s: &String, start: i64, count: i64) -> Result<i64, TimeError> {
+pub fn parse_digits(s: String, start: i64, count: i64) -> Result<i64, TimeError> {
     let mut val: i64 = 0;
     let mut i: i64 = 0;
     while i < count {
-        let b = byte_at(s, start + i);
+        let b = byte_at(&s, start + i);
         if !is_ascii_digit(b) {
             return Err(TimeError::InvalidFormat);
         }

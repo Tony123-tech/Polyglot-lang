@@ -318,12 +318,30 @@ fn hs_is_managed(name: String) -> bool {
 // Header order is the caller's, except that Host and Connection are this
 // module's to set: a duplicate Host is a protocol error and `Connection: close`
 // is what makes the EOF framing rule true.
+
+fn hs_has_bad_header_name(name: String) -> bool {
+    if hs_len(name.clone()) == 0 {
+        return true;
+    }
+    hs_index_of(name.clone(), ":".to_string()).is_some()
+        || hs_index_of(name.clone(), " ".to_string()).is_some()
+        || hs_index_of(name.clone(), "\r".to_string()).is_some()
+        || hs_index_of(name, "\n".to_string()).is_some()
+}
+
+fn hs_has_bad_header_value(value: String) -> bool {
+    hs_index_of(value.clone(), "\r".to_string()).is_some()
+        || hs_index_of(value, "\n".to_string()).is_some()
+}
+
 pub fn build_request(request_value: HttpRequest, parts: UrlParts) -> String {
     let mut out = format!("{} {} HTTP/1.1\r\n", request_value.method, parts.target);
     out = format!("{}Host: {}\r\n", out, host_header(parts.clone()));
     out = format!("{}Connection: close\r\n", out);
     for item in request_value.headers {
-        if hs_is_managed(item.name.clone()) == false {
+        if hs_is_managed(item.name.clone()) == false
+            && hs_has_bad_header_name(item.name.clone()) == false
+            && hs_has_bad_header_value(item.value.clone()) == false {
             out = format!("{}{}: {}\r\n", out, item.name, item.value);
         }
     }

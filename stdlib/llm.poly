@@ -1005,14 +1005,8 @@ fn llm_index_of(text: String, needle: String, from: i64) -> i64 {
 }
 
 fn llm_code_of(ch: char) -> i64 {
-    let mut i = 0;
-    while i < 32 {
-        if __chr(i) == ch {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
+    // Semantics identical to jt_code_of for control chars (< 32).
+    jt_code_of(ch)
 }
 
 fn llm_hex_digit(value: i64) -> char {
@@ -1231,16 +1225,8 @@ fn render_milli(milli: i64) -> String {
 }
 
 fn join_text(parts: Vec<String>, separator: String) -> String {
-    let mut out = "".to_string();
-    let mut index = 0;
-    for part in parts {
-        if index > 0 {
-            out = format!("{}{}", out, separator);
-        }
-        out = format!("{}{}", out, part);
-        index = index + 1;
-    }
-    out
+    // Delegate to shared str_utils::join (identical semantics).
+    join(parts, separator)
 }
 
 // -- request --------------------------------------------------------------
@@ -2197,6 +2183,8 @@ pub fn parse_stream_chunk(line: String) -> Result<Option<LlmStreamChunk>, LlmErr
 // Incremental SSE parser. `feed` accepts partial chunks and returns only the
 // events completed by that chunk. Comments, CRLF, LF, CR, multi-line data,
 // blank-line dispatch and `[DONE]` are handled.
+const MAX_SSE_BUFFER: i64 = 1048576;
+
 pub struct SseParser {
     buffer_text: String,
     pending_data: String,
@@ -2280,6 +2268,13 @@ impl SseParser {
         self.buffer_text = format!("{}{}", self.buffer_text, chunk);
         let chars = self.buffer_text.chars();
         let total = chars.len() as i64;
+        if total > MAX_SSE_BUFFER {
+            self.buffer_text = "".to_string();
+            return Err(llm_err_streaming(format!(
+                "sse buffer exceeds the maximum size of {} characters",
+                MAX_SSE_BUFFER
+            )));
+        }
         let mut index: i64 = 0;
         let mut line_start: i64 = 0;
         let mut consumed_until: i64 = 0;
@@ -2385,9 +2380,9 @@ pub fn build_chat_request_stream(config: LlmConfig, messages: Vec<Message>) -> S
 }
 
 struct StreamAssembly {
-    text: String,
+    text_parts: Vec<String>,
     reason: Option<String>,
-    raw: String,
+    raw_parts: Vec<String>,
     total_chars: i64,
     done: bool,
     tool_calls_list: Vec<ToolCall>,
@@ -2396,9 +2391,9 @@ struct StreamAssembly {
 impl StreamAssembly {
     fn new() -> StreamAssembly {
         StreamAssembly {
-            text: "".to_string(),
+            text_parts: Vec::new(),
             reason: None,
-            raw: "".to_string(),
+            raw_parts: Vec::new(),
             total_chars: 0,
             done: false,
             tool_calls_list: Vec::new(),
@@ -2411,7 +2406,7 @@ impl StreamAssembly {
         }
         let delta = chunk.delta();
         if !delta.is_empty() {
-            self.text = format!("{}{}", self.text, delta);
+            self.text_parts.push(delta);
         }
         match chunk.finish_reason() {
             Some(value) => {
@@ -2451,14 +2446,16 @@ impl StreamAssembly {
     }
 
     fn to_response(&mut self, model: String) -> LlmResponse {
-        let completion = estimate_tokens(self.text.clone());
+        let text = self.text_parts.join("".to_string());
+        let raw = self.raw_parts.join("".to_string());
+        let completion = estimate_tokens(text.clone());
         LlmResponse {
-            body_text: self.text.clone(),
+            body_text: text,
             model_name: model,
             reason_text: self.reason.clone(),
             prompt_count: 0,
             completion_count: completion,
-            raw_body: self.raw.clone(),
+            raw_body: raw,
             tool_calls_list: self.tool_calls_list.clone(),
         }
     }
@@ -2509,7 +2506,7 @@ pub fn stream_chat(
                 limit
             )));
         }
-        assembly.raw = format!("{}{}", assembly.raw, piece);
+        assembly.raw_parts.push(piece.clone());
         let events = parser.feed(piece)?;
         assembly.accept(
             events,
@@ -2567,7 +2564,7 @@ pub fn stream_over_http(
     }
     let mut parser = SseParser::new();
     let mut assembly = StreamAssembly::new();
-    assembly.raw = response.body.clone();
+    assembly.raw_parts.push(response.body.clone());
     let events = parser.feed(response.body.clone())?;
     assembly.accept(
         events,
@@ -3146,7 +3143,7 @@ impl LlmProvider for MockProvider {
                 reason_text: None,
                 done: false,
             };
-            assembly.raw = format!("{}{}", assembly.raw, piece);
+            assembly.raw_parts.push(piece.clone());
             assembly.absorb(chunk.clone());
             if on_chunk.clone()(chunk) == false {
                 return Err(llm_stream_cancelled());

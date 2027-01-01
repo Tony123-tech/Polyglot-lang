@@ -290,3 +290,10 @@ Decisions are recorded in SPEC 7.2.9:
   host and I/O SPEC work.
 
 Pinned by `tests/test_stdlib_builtins.py`.
+
+## std:time on C99 remaining gaps
+
+- **C99 `?` operator**: Implemented via GNU statement expressions (commit 704b1a6). Enabled: `elapsed`, `now_utc`, `elapsed_ms`, `elapsed_duration`. `parse_iso` remains blocked by `byte_at`/`as_bytes` support (String ref params and byte indexing).
+- **C99 TypeTuple / civil parts**: Implemented (commit f997c30). Enabled: `year`, `month`, `day`, `hour`, `minute`, `second`, `millisecond`, `weekday_mon0`, `weekday_sun0`, `civil_parts`. `to_iso_string` and `format_ymd_hms` remain blocked by `format!` macro support. `checked_add_duration` already supported.
+- **C99 supported**: clock/seam (`now_ms`, `now_ns`, `monotonic_ms`, `monotonic_ns`, `sleep_blocking_ms`), Duration checked constructors/arithmetic, `from_ymd_hms` (timestamp_ms), `checked_add_duration`, invalid-date handling.
+- **Zig**: full std:time support including civil helpers and ISO roundtrip.
