@@ -283,6 +283,28 @@ pub fn remove_suffix(text: String, suffix: String) -> String {
     char_slice(text, 0, total - drop)
 }
 
+// Repeatedly strip a leading literal `prefix`; unchanged when it does not
+// begin with it. An empty prefix is a no-op to avoid an endless loop.
+pub fn trim_start_matches(text: String, prefix: String) -> String {
+    if prefix.is_empty() { return text; }
+    let mut current = text;
+    while current.starts_with(prefix.clone()) {
+        current = current.replacen(prefix.clone(), "".to_string(), 1);
+    }
+    current
+}
+
+// Repeatedly strip a trailing literal `suffix`; unchanged when it does not
+// end with it. An empty suffix is a no-op.
+pub fn trim_end_matches(text: String, suffix: String) -> String {
+    if suffix.is_empty() { return text; }
+    let mut current = text;
+    while current.ends_with(suffix.clone()) {
+        current = remove_suffix(current, suffix.clone());
+    }
+    current
+}
+
 pub fn starts_with_any(text: String, prefixes: Vec<String>) -> bool {
     let mut i = 0;
     while i < prefixes.len() {

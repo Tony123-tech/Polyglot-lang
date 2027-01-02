@@ -48,3 +48,15 @@ pub fn num_next_power_of_two(x: i64) -> i64 {
     }
     value
 }
+
+// Set bits of the non-negative magnitude of x. Implemented by repeated
+// division rather than a host popcount intrinsic.
+pub fn num_bit_count(x: i64) -> i64 {
+    let mut n = if x < 0 { -x } else { x };
+    let mut count = 0;
+    while n > 0 {
+        if n % 2 != 0 { count = count + 1; }
+        n = n / 2;
+    }
+    count
+}

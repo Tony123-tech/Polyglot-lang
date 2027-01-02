@@ -41,6 +41,8 @@ std:str_utils — string helpers built on the methods both backends support.
 - `pad_center` (fn)
 - `remove_prefix` (fn)
 - `remove_suffix` (fn)
+- `trim_start_matches` (fn)
+- `trim_end_matches` (fn)
 - `starts_with_any` (fn)
 - `parse_i64` (fn)
 - `parse_i64_strict` (fn)
