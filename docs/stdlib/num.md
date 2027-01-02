@@ -15,5 +15,6 @@ std:num — small integer helpers that need no host support.
 - `num_bit_count` (fn)
 - `num_clz` (fn)
 - `num_ctz` (fn)
+- `num_pow` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.
