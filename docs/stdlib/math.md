@@ -104,5 +104,9 @@ std:math — integer and floating-point helpers.
 - `triple_i64` (fn)
 - `half_i64` (fn)
 - `abs_sum_i64` (fn)
+- `is_square_i64` (fn)
+- `abs_diff_f64` (fn)
+- `log_base_f64` (fn)
+- `f64_to_i64_ceil` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.

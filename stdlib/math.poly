@@ -48,7 +48,8 @@ pub fn pow_mod(base: i64, exponent: i64, modulus: i64) -> i64 {
     let mut factor = base % m;
     if factor < 0 { factor = factor + m; }
     let mut e = exponent;
-    let mut result = 1 % m;
+    let one: i64 = 1;
+    let mut result = one % m;
     while e > 0 {
         if e % 2 == 1 {
             let product = (result as i128) * (factor as i128);
@@ -323,7 +324,7 @@ pub fn isclose_f64(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
 
 pub fn cbrt_f64(x: f64) -> f64 {
     if x == 0.0 { return 0.0; }
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let sign: f64 = if x < 0.0 { -1.0 } else { 1.0 };
     let target = abs_f64(x);
     let mut guess = target;
     if guess < 1.0 { guess = 1.0; }
@@ -377,14 +378,14 @@ pub fn ln_f64(x: f64) -> f64 {
     while m >= 2.0 { m = m / 2.0; k = k + 1; }
     while m < 1.0 { m = m * 2.0; k = k - 1; }
     let u = (m - 1.0) / (m + 1.0);
-    let u2 = u * u;
+    let u_sq = u * u;
     let mut term = u;
     let mut s = 0.0;
     let mut i = 1;
     while i <= 14 {
         let odd = (2*i - 1) as f64;
         s = s + term / odd;
-        term = term * u2;
+        term = term * u_sq;
         i = i + 1;
     }
     k as f64 * 0.6931471805599453 + 2.0 * s
@@ -447,13 +448,13 @@ pub fn atan_f64(x: f64) -> f64 {
         base = 0.5235987755982988;
         v = (ax - a) / (1.0 + a * ax);
     }
-    let u2 = v * v;
+    let u_sq = v * v;
     let mut term = v;
     let mut s = v;
     let mut i = 1;
     while i <= 16 {
         let odd = (2*i + 1) as f64;
-        term = term * u2;
+        term = term * u_sq;
         if i % 2 == 1 { s = s - term/odd; } else { s = s + term/odd; }
         i = i + 1;
     }
