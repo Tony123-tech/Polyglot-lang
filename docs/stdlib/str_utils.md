@@ -29,6 +29,7 @@ std:str_utils — string helpers built on the methods both backends support.
 - `capitalize` (fn)
 - `contains_any` (fn)
 - `count_lines` (fn)
+- `split_lines` (fn)
 - `char_count` (fn)
 - `is_ascii_text` (fn)
 - `is_digit_text` (fn)

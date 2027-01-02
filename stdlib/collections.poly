@@ -312,6 +312,31 @@ impl Counter {
         Some(self.names[best].clone())
     }
 
+    // The `n` keys with the largest counts, in descending count order. Ties
+    // keep insertion order, matching `top_key`. A `n` of 0 or a request
+    // larger than the number of keys returns as many as exist.
+    // O(n * len()); the counter is left unchanged.
+    pub fn top_n(&self, n: i64) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if self.names.is_empty() || n <= 0 { return out; }
+        let mut names = self.names.clone();
+        let mut counts = self.counts.clone();
+        let mut want = n;
+        while want > 0 && !names.is_empty() {
+            let mut best = 0;
+            let mut i = 1;
+            while i < counts.len() {
+                if counts[i] > counts[best] { best = i; }
+                i = i + 1;
+            }
+            out.push(names[best].clone());
+            names.remove(best);
+            counts.remove(best);
+            want = want - 1;
+        }
+        out
+    }
+
     // Fold every key and count of `other` into this counter.
     //
     // `other` is taken by value, so it is consumed: clone it first if it is

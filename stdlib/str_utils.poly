@@ -177,6 +177,12 @@ pub fn count_lines(text: String) -> i64 {
     text.lines().len() as i64
 }
 
+// Split on line breaks, handling both `\n` and `\r\n`; a trailing `\r` is
+// stripped from every line. An empty text yields an empty vector.
+pub fn split_lines(text: String) -> Vec<String> {
+    text.lines()
+}
+
 // Unicode scalars, so a multi-byte character counts once.
 pub fn char_count(text: String) -> i64 {
     text.chars().len() as i64
