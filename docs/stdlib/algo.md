@@ -47,6 +47,8 @@ bubble_sort — stable O(n²) sort, outer bound n-1
 - `sum_checked` (fn)
 - `max_value` (fn)
 - `min_value` (fn)
+- `max_value_f64` (fn)
+- `min_value_f64` (fn)
 - `reverse_values` (fn)
 - `unique` (fn)
 - `count_occurrences` (fn)

@@ -218,6 +218,30 @@ pub fn min_value(values: Vec<i64>) -> Option<i64> {
     Some(best)
 }
 
+// Largest f64 in the vector; None on the empty vector.
+pub fn max_value_f64(values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() { return None; }
+    let mut best = values[0];
+    let mut i = 1;
+    while i < values.len() {
+        if values[i] > best { best = values[i]; }
+        i = i + 1;
+    }
+    Some(best)
+}
+
+// Smallest f64 in the vector; None on the empty vector.
+pub fn min_value_f64(values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() { return None; }
+    let mut best = values[0];
+    let mut i = 1;
+    while i < values.len() {
+        if values[i] < best { best = values[i]; }
+        i = i + 1;
+    }
+    Some(best)
+}
+
 //==========================================================================
 // reverse_values — reverse element order
 //==========================================================================
