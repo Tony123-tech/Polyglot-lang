@@ -291,7 +291,7 @@ class ResourceGuard(Generic[T]):
         """Best-effort fallback release (GC timing is implementation-specific)."""
         try:
             self.release()
-        except Exception:  # noqa: S110 - destructors must never raise
+        except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - destructors must never raise
             pass
 
 

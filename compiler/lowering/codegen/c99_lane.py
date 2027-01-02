@@ -39,7 +39,7 @@ CAPABILITIES = {
     "enums": "tagged struct (int tag + payload union), variant literal, match by tag",
     "vectors": "arrays and Vec over i64/f64/bool/char/str, push/pop/first/last/get/len",
     "results": "Result over i64/f64/bool/char/str, unwrap/unwrap_or/is_ok/is_err and `?`",
-    "defer": "no lowering (this lane omits exceptions and the defer exit path)",
+    "defer": "defer/errdefer via exit-path emission",
     "catch": "no lowering (this lane omits exceptions)",
     "closures": "no lowering (explicit hole)",
 }
@@ -49,7 +49,8 @@ _INCLUDES = """#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>"""
+#include <string.h>
+#include <unistd.h>"""
 
 _CAST_HELPER = """/* `expr as usize` is the one cast the reference range-checks: a negative
    value is refused at run time instead of wrapping, so the lanes refuse it the
@@ -117,6 +118,35 @@ static double _pl_float_of_str(const char *text) {
 
 """
 
+_SLEEP_HELPER = """static void _pl_sleep_ms(long long ms) {
+    if (ms < 0) ms = 0;
+    usleep((useconds_t)(ms * 1000));
+}
+
+"""
+
+_TASK_PENDING_HELPER = """/* Spawned tasks wait here until awaited or drained by block_on(). */
+typedef struct { void *task; void (*join)(void *); } _PlPendingTask;
+static _PlPendingTask _pl_pending_tasks[256];
+static int _pl_pending_count = 0;
+static void _pl_pending_add(void *task, void (*join)(void *)) {
+    if (_pl_pending_count < 256) {
+        _pl_pending_tasks[_pl_pending_count].task = task;
+        _pl_pending_tasks[_pl_pending_count].join = join;
+        _pl_pending_count += 1;
+    }
+}
+static void _pl_drain(void) {
+    int index = 0;
+    while (index < _pl_pending_count) {
+        _pl_pending_tasks[index].join(_pl_pending_tasks[index].task);
+        index += 1;
+    }
+    _pl_pending_count = 0;
+}
+
+"""
+
 _HELPERS = """/* Helpers every program from this lane carries. */
 static char *_pl_upper(const char *text) {
     size_t length = strlen(text);
@@ -128,6 +158,54 @@ static char *_pl_upper(const char *text) {
     }
     out[length] = '\\0';
     return out;
+}
+
+"""
+
+_CONCAT_HELPER = """/* String concatenation: a fresh malloc'd buffer holding a+b. */
+static char *_pl_str_concat(const char *left, const char *right) {
+    size_t ll = strlen(left);
+    size_t rl = strlen(right);
+    char *out = (char *)malloc(ll + rl + 1);
+    memcpy(out, left, ll);
+    memcpy(out + ll, right, rl + 1);
+    return out;
+}
+
+"""
+
+_DEBUG_STR_HELPER = r"""/* Debug print for a str: quoted and escaped, matching Rust's `{:?}`. */
+static char _pl_debug_str_bufs[8][1024];
+static int _pl_debug_str_next = 0;
+static const char *_pl_debug_str(const char *s) {
+    char *buf = _pl_debug_str_bufs[_pl_debug_str_next++ & 7];
+    size_t pos = 0;
+    buf[pos++] = '"';
+    if (s != NULL) {
+        for (const char *p = s; *p != '\0' && pos + 4 < 1024; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '\\' || c == '"') {
+                buf[pos++] = '\\';
+                buf[pos++] = (char)c;
+            } else if (c == '\n') {
+                buf[pos++] = '\\';
+                buf[pos++] = 'n';
+            } else if (c == '\t') {
+                buf[pos++] = '\\';
+                buf[pos++] = 't';
+            } else if (c == '\r') {
+                buf[pos++] = '\\';
+                buf[pos++] = 'r';
+            } else if (c < 0x20 || c == 0x7f) {
+                pos += (size_t)snprintf(buf + pos, 1024 - pos, "\\x%02x", c);
+            } else {
+                buf[pos++] = (char)c;
+            }
+        }
+    }
+    buf[pos++] = '"';
+    buf[pos] = '\0';
+    return buf;
 }
 
 """
@@ -259,11 +337,24 @@ class C99Lane(Lane):
         self.uses_upper = False
         self.uses_cast_check = False
         self.uses_string_conversion = False
+        self.uses_string_concat = False
+        self.uses_debug_str = False
+        self.uses_sleep_ms = False
+        self.uses_drain = False
+        self.tasks: dict[str, Ty] = {}
+        self.task_sites: list[str] = []
+        self.task_seq = 0
         self.temps = 0
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
         self.cnames: dict[str, str] = {}
         self.name_seq = 0
+        # Active `defer` statements per lexical scope, innermost last.
+        self.defers: list[list[irl.Stmt]] = []
+        # defer-stack indices of enclosing loop bodies, for break/continue.
+        self.loop_scopes: list[int] = []
+        # Function-scope `errdefer` markers, run on Err exits only.
+        self.err_defers: list[irl.Stmt] = []
 
     # -- small utilities -------------------------------------------------
 
@@ -372,6 +463,17 @@ class C99Lane(Lane):
             name = self.payload_name(value_ty)
             self.results[name] = value_ty
             return f"_PlRes_{name}"
+        if ty.kind == "task":
+            if not ty.args:
+                raise self.fail("a task with no result type")
+            payload = ty.args[0]
+            if payload.kind == "unknown":
+                raise self.fail("no settled type for a task result")
+            name = self.payload_name(payload)
+            self.tasks[name] = payload
+            if payload.kind != "unit":
+                self.c_type(payload, "task result")
+            return f"_PlTask_{name} *"
         if ty.kind == "opt":
             payload = ty.args[0] if ty.args else Ty("unknown")
             if payload.kind == "opt":
@@ -389,7 +491,6 @@ class C99Lane(Lane):
         self.module = module
         self.body = Emitter()
         self.out = self.body
-        self.units = unit_scales(module.items)
         self.protos = []
         self.options = {}
         self.impls = {}
@@ -402,13 +503,35 @@ class C99Lane(Lane):
         self.uses_upper = False
         self.uses_cast_check = False
         self.uses_string_conversion = False
+        self.uses_string_concat = False
+        self.uses_debug_str = False
+        self.uses_sleep_ms = False
+        self.uses_drain = False
+        self.tasks = {}
+        self.task_sites = []
+        self.task_seq = 0
         self.temps = 0
+        # Flatten `mod` blocks so their items share the same namespace.
+        items: list = []
+
+        def _flatten(xs: object) -> None:
+            for it in xs or ():
+                if isinstance(it, irl.IMod):
+                    _flatten(getattr(it, "items", None))
+                else:
+                    items.append(it)
+
+        _flatten(module.items)
+        self.units = unit_scales(items)
         # C has one namespace per function, so a rebound name gets a fresh
         # spelling here instead of a redeclaration.
         self.cnames: dict[str, str] = {}
         self.name_seq = 0
+        self.defers = []
+        self.loop_scopes = []
+        self.err_defers = []
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, irl.IStruct):
                 if item.generics:
                     raise self.fail(
@@ -435,7 +558,7 @@ class C99Lane(Lane):
                 key = self.impl_key(item.ty.ty, item)
                 self.impls.setdefault(key, []).extend(item.methods)
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, (irl.IStruct, irl.IEnum)):
                 continue  # emitted as a typedef block before the bodies
             if isinstance(item, irl.IFn):
@@ -495,9 +618,18 @@ class C99Lane(Lane):
         parts.append(_HELPERS if self.uses_upper else "")
         parts.append(_CAST_HELPER if self.uses_cast_check else "")
         parts.append(_CONVERSION_HELPER if self.uses_string_conversion else "")
+        parts.append(_SLEEP_HELPER if self.uses_sleep_ms else "")
+        parts.append(_CONCAT_HELPER if self.uses_string_concat else "")
+        parts.append(_DEBUG_STR_HELPER if self.uses_debug_str else "")
+        if self.uses_drain or self.tasks:
+            parts.append(_TASK_PENDING_HELPER)
         if self.protos:
             parts.append("")
             parts.extend(f"{proto};" for proto in self.protos)
+        tasks = self.task_decls()
+        if tasks:
+            parts.append("")
+            parts.append(tasks)
         parts.append("")
         parts.append(self.body.text().rstrip("\n"))
         parts.append("")
@@ -682,14 +814,101 @@ class C99Lane(Lane):
 
     # -- functions -------------------------------------------------------
 
+    def task_storage(self, ty: Ty) -> str:
+        """C storage for a task result; unit gets a dummy slot."""
+        if ty.kind == "unit":
+            return "long long"
+        return self.c_type(ty, "task result")
+
+    def task_decls(self) -> str:
+        blocks: list[str] = []
+        for name, payload in sorted(self.tasks.items()):
+            storage = self.task_storage(payload)
+            zero = "0" if payload.kind == "unit" else self.zero(payload)
+            block = [
+                f"typedef struct {{ bool done; {storage} value; void *ctx; "
+                f"void (*run)(void *, {storage} *); }} _PlTask_{name};",
+            ]
+            if payload.kind == "unit":
+                block.extend(
+                    [
+                        f"static void _pl_task_{name}_join(_PlTask_{name} *task) {{",
+                        "    if (task == NULL) return;",
+                        "    if (!task->done) {",
+                        "        task->run(task->ctx, &task->value);",
+                        "        task->done = true;",
+                        "        free(task->ctx);",
+                        "        task->ctx = NULL;",
+                        "    }",
+                        "}",
+                        f"static void _pl_task_{name}_join_void(void *raw) {{",
+                        f"    _pl_task_{name}_join((_PlTask_{name} *)raw);",
+                        "}",
+                    ]
+                )
+            else:
+                block.extend(
+                    [
+                        f"static {storage} _pl_task_{name}_join(_PlTask_{name} *task) {{",
+                        f"    if (task == NULL) return {zero};",
+                        "    if (!task->done) {",
+                        "        task->run(task->ctx, &task->value);",
+                        "        task->done = true;",
+                        "        free(task->ctx);",
+                        "        task->ctx = NULL;",
+                        "    }",
+                        "    return task->value;",
+                        "}",
+                        f"static void _pl_task_{name}_join_void(void *raw) {{",
+                        f"    (void)_pl_task_{name}_join((_PlTask_{name} *)raw);",
+                        "}",
+                    ]
+                )
+            block.extend(
+                [
+                    f"static _PlTask_{name} *_pl_task_{name}_new(void *ctx, "
+                    f"void (*run)(void *, {storage} *)) {{",
+                    f"    _PlTask_{name} *task = (_PlTask_{name} *)malloc(sizeof(_PlTask_{name}));",
+                    f"    task->done = false; task->value = {zero}; task->ctx = ctx; task->run = run;",
+                    f"    _pl_pending_add((void *)task, _pl_task_{name}_join_void);",
+                    "    return task;",
+                    "}",
+                ]
+            )
+            blocks.append("\n".join(block))
+        for site in self.task_sites:
+            blocks.append(site)
+        return "\n\n".join(blocks)
+
+    def _contains_yield(self, node: object) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, irl.EYield) or isinstance(node, irl.EYieldFrom):
+            return True
+        if isinstance(node, (list, tuple)):
+            return any(self._contains_yield(x) for x in node)
+        if hasattr(node, "__dataclass_fields__"):
+            for field_name in node.__dataclass_fields__:
+                if self._contains_yield(getattr(node, field_name)):
+                    return True
+        return False
+
     def enter_function(self, fn: irl.IFn) -> None:
         self.cnames = {}
         self.name_seq = 0
+        self.defers = []
+        self.loop_scopes = []
+        self.err_defers = []
         for pattern in fn.params:
             if isinstance(pattern, irl.PIdent):
                 self.cnames[pattern.name] = pattern.name
 
     def function(self, fn: irl.IFn) -> None:
+        if getattr(fn, "is_async", False) and self._contains_yield(fn.body):
+            raise self.fail(
+                "async generators need a suspended frame, which this lane does not model",
+                fn,
+            )
         if fn.body is None:
             raise self.fail("a bodyless declaration is a foreign import", fn)
         name = "pl_main" if fn.name == "main" else fn.name
@@ -705,17 +924,48 @@ class C99Lane(Lane):
         self.enter_function(fn)
         self.out.line(proto + " {")
         with self.out.indent():
-            self.block_stmts(fn.body, scoped=False)
-            if fn.body.tail is not None:
-                if ret.kind == "unit":
-                    code = self.expr(fn.body.tail)
-                    if code and code != "0":
-                        self.out.line(f"{code};")
-                else:
-                    tail = self.expr(fn.body.tail)
-                    self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
+            self.emit_function_body(fn, ret)
         self.out.line("}")
         self.out.blank()
+
+    def emit_function_body(self, fn: irl.IFn, ret: Ty) -> None:
+        """Emit the body and run function-scope `defer`/`errdefer` on exits."""
+        self.err_defers = [
+            stmt for stmt in fn.body.stmts if isinstance(stmt, irl.SErrDefer)
+        ]
+        self.block_stmts(fn.body, scoped=False, function_body=True)
+        defer_lines = self._defer_lines_from(0)
+        err_lines = self._errdefer_lines() if ret.kind == "result" else []
+        if fn.body.tail is not None:
+            if ret.kind == "unit":
+                code = self.expr(fn.body.tail)
+                if code and code != "0":
+                    self.out.line(f"{code};")
+                for line in defer_lines:
+                    self.out.line(line)
+            else:
+                tail = self.value(fn.body.tail, ret)
+                code = self.wrap_to(fn.ret.ty, tail)
+                if err_lines or defer_lines:
+                    tmp = self.temp("fd")
+                    self.out.line(f"{self.c_type(ret, 'defer return')} {tmp} = {code};")
+                    if err_lines:
+                        self.out.line(f"if (!{tmp}.ok) {{")
+                        with self.out.indent():
+                            for line in err_lines:
+                                self.out.line(line)
+                        self.out.line("}")
+                    for line in defer_lines:
+                        self.out.line(line)
+                    self.out.line(f"return {tmp};")
+                else:
+                    self.out.line(f"return {code};")
+        else:
+            for line in defer_lines:
+                self.out.line(line)
+        if self.defers:
+            self.defers.pop()
+        self.err_defers = []
 
     def method(self, fn: irl.IFn, owner: Ty) -> None:
         if fn.body is None:
@@ -732,15 +982,7 @@ class C99Lane(Lane):
         self.enter_function(fn)
         self.out.line(head + " {")
         with self.out.indent():
-            self.block_stmts(fn.body, scoped=False)
-            if fn.body.tail is not None:
-                if ret.kind == "unit":
-                    code = self.expr(fn.body.tail)
-                    if code and code != "0":
-                        self.out.line(f"{code};")
-                else:
-                    tail = self.expr(fn.body.tail)
-                    self.out.line(f"return {self.wrap_to(fn.ret.ty, tail)};")
+            self.emit_function_body(fn, ret)
         self.out.line("}")
         self.out.blank()
 
@@ -780,14 +1022,62 @@ class C99Lane(Lane):
 
     # -- statements ------------------------------------------------------
 
-    def block_stmts(self, block: irl.Block, *, scoped: bool = True) -> None:
+    def _defer_lines_from(self, start: int) -> list[str]:
+        """C lines for the active defers from scope *start* outward, LIFO."""
+        lines: list[str] = []
+        for scope_defers in reversed(self.defers[start:]):
+            for stmt in reversed(scope_defers):
+                lines.extend(self._defer_body_lines(stmt))
+        return lines
+
+    def _errdefer_lines(self) -> list[str]:
+        """C lines for the function-scope `errdefer` bodies, LIFO."""
+        lines: list[str] = []
+        for stmt in reversed(self.err_defers):
+            lines.extend(self._defer_body_lines(stmt))
+        return lines
+
+    def _defer_body_lines(self, stmt: irl.Stmt) -> list[str]:
+        buffer = Emitter()
+        previous = self.out
+        self.out = buffer
+        try:
+            body = stmt.body
+            if isinstance(body, irl.Block):
+                self.block_stmts(body)
+            else:
+                code = self.expr(body)
+                if code and code != "0":
+                    self.out.line(f"{code};")
+        finally:
+            self.out = previous
+        return [line.strip() for line in buffer.text().splitlines() if line.strip()]
+
+    def block_stmts(
+        self,
+        block: irl.Block,
+        *,
+        scoped: bool = True,
+        function_body: bool = False,
+        loop_body: bool = False,
+    ) -> None:
         saved = self.cnames
         if scoped:
             self.cnames = dict(saved)
+        self.defers.append([])
+        if loop_body:
+            self.loop_scopes.append(len(self.defers) - 1)
         try:
             for stmt in block.stmts:
                 self.stmt(stmt)
+            if not function_body:
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    self.out.line(line)
         finally:
+            if loop_body and self.loop_scopes:
+                self.loop_scopes.pop()
+            if not function_body:
+                self.defers.pop()
             if scoped:
                 self.cnames = saved
 
@@ -839,6 +1129,15 @@ class C99Lane(Lane):
                 self.out.line(line)
             for line in assigns:
                 self.out.line(line)
+            return
+        if isinstance(stmt, irl.SDefer):
+            if not self.defers:
+                raise self.fail("a `defer` outside a function", stmt)
+            self.defers[-1].append(stmt)
+            return
+        if isinstance(stmt, irl.SErrDefer):
+            # Function-scoped and emitted by `emit_function_body`; a marker a
+            # nested block owns is inert, matching the reference lane.
             return
         if isinstance(stmt, irl.SItem):
             raise self.fail("a nested item", stmt)
@@ -1087,20 +1386,53 @@ class C99Lane(Lane):
         if kind is irl.EWhileLet:
             return self.expr_while_let(expr)
         if kind is irl.EReturn:
+            defer_lines = self._defer_lines_from(0)
             if expr.value is None:
+                if defer_lines:
+                    return "({ " + " ".join(defer_lines) + " return; })"
                 return "return"
             # Render against the declared return type: `return Err(x)` carries no
             # payload type of its own, so without the context it asked for
             # `_pl_res_unknown_err` -- a helper nothing defines, which the C
             # compiler then rejected on the `Result<i64, i64>` function.
-            return f"return {self.wrap_to(self.ret_ty, self.value(expr.value, self.ret_ty))}"
+            rendered = self.wrap_to(self.ret_ty, self.value(expr.value, self.ret_ty))
+            err_lines = (
+                self._errdefer_lines()
+                if self.ret_ty is not None and self.ret_ty.kind == "result"
+                else []
+            )
+            if err_lines:
+                tmp = self.temp("rd")
+                parts = [
+                    f"{self.c_type(self.ret_ty, 'defer return')} {tmp} = {rendered};",
+                    f"if (!{tmp}.ok) {{ " + " ".join(err_lines) + " }",
+                    *defer_lines,
+                    f"return {tmp};",
+                ]
+                return "({ " + " ".join(parts) + " })"
+            if defer_lines:
+                tmp = self.temp("rd")
+                return (
+                    f"({{ {self.c_type(self.ret_ty, 'defer return')} {tmp} = {rendered}; "
+                    + " ".join(defer_lines)
+                    + f" return {tmp}; }})"
+                )
+            return f"return {rendered}"
         if kind is irl.EBreak:
             if expr.label is not None:
                 raise self.fail("a labelled break", expr)
+            if self.loop_scopes:
+                defer_lines = self._defer_lines_from(self.loop_scopes[-1])
+                if defer_lines:
+                    return "({ " + " ".join(defer_lines) + " break; })"
             return "break"
         if kind is irl.EContinue:
             if expr.label is not None:
                 raise self.fail("a labelled continue", expr)
+            if self.loop_scopes:
+                defer_lines = self._defer_lines_from(self.loop_scopes[-1])
+                if defer_lines:
+                    return "({ " + " ".join(defer_lines) + " continue; })"
             return "continue"
         if kind is irl.EMacro:
             return self.expr_macro(expr)
@@ -1138,6 +1470,16 @@ class C99Lane(Lane):
                 "a generator needs a suspended frame, which this lane does not model",
                 expr,
             )
+        if kind is irl.EAwait:
+            inner_ty = expr.expr.ty if expr.expr is not None else None
+            if inner_ty is not None and inner_ty.kind == "task" and inner_ty.args:
+                payload = inner_ty.args[0]
+                suffix = self.payload_name(payload)
+                self.tasks[suffix] = payload
+                return f"_pl_task_{suffix}_join({self.expr(expr.expr)})"
+            # In this lane's synchronous subset an await just evaluates the
+            # inner future, which has already run to completion.
+            return self.expr(expr.expr)
         raise self.fail("this expression has no C form in this lane", expr)
 
     def array_value(self, expr: irl.EArray) -> str:
@@ -1235,6 +1577,9 @@ class C99Lane(Lane):
             # `==` on strings is value equality, not pointer identity.
             same = f"(strcmp({left}, {right}) == 0)"
             return same if op == "==" else f"(!{same})"
+        if op == "+" and left_ty.kind == "str" and (expr.right.ty or Ty("unknown")).kind == "str":
+            self.uses_string_concat = True
+            return f"_pl_str_concat({left}, {right})"
         return f"({left} {op} {right})"
 
     def expr_call(self, expr: irl.ECall) -> str:
@@ -1270,11 +1615,147 @@ class C99Lane(Lane):
                 helper = "_pl_int_of_str" if name == "int" else "_pl_float_of_str"
                 return f"{helper}({self.expr(arg)})"
             return f"(({target})({self.expr(arg)}))"
+        if name == "block_on":
+            if len(expr.args) != 1:
+                raise self.fail("`block_on` takes one future", expr)
+            self.uses_drain = True
+            ty = expr.ty if (expr.ty is not None and expr.ty.is_known) else None
+            if ty is None:
+                ty = expr.args[0].ty
+            if ty is None or not ty.is_known:
+                raise self.fail("`block_on` result type was not settled", expr)
+            inner = self.expr(expr.args[0])
+            if ty.kind == "unit":
+                return f"({{ {inner}; _pl_drain(); }})"
+            temp = self.temp("b")
+            return (
+                f"({{ {self.c_type(ty, 'block_on value')} {temp} = {inner}; "
+                f"_pl_drain(); {temp}; }})"
+            )
+        if name == "sleep_ms":
+            if len(expr.args) != 1:
+                raise self.fail("`sleep_ms` takes one duration", expr)
+            self.uses_sleep_ms = True
+            return f"_pl_sleep_ms({self.expr(expr.args[0])})"
+        if name == "timeout":
+            if len(expr.args) != 2:
+                raise self.fail("`timeout` takes a duration and a future", expr)
+            ty = expr.ty
+            payload = ty.args[0] if (ty is not None and ty.args) else Ty("unknown")
+            name_suffix = self.payload_name(payload)
+            return f"_pl_res_{name_suffix}_ok({self.expr(expr.args[1])})"
+        if name == "spawn":
+            return self.spawn_handle(expr)
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         # The argument types were settled by the shared pass, so a bare `None`
         # knows which Option it belongs to at the call site.
         args = ", ".join(self.value(arg, arg.ty) for arg in expr.args)
         return f"{callee}({args})"
+
+    def spawn_handle(self, expr: irl.ECall) -> str:
+        """A lazy task handle. The child runs on its first await or drain."""
+        self.uses_drain = True
+        if len(expr.args) != 1:
+            raise self.fail("`spawn` takes one future", expr)
+        future = expr.args[0]
+        if not isinstance(future, irl.ECall):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        callee = future.callee
+        if not isinstance(callee, irl.EVar):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        func = "pl_main" if callee.name == "main" else callee.name
+        result_ty = expr.ty
+        if result_ty is None or result_ty.kind != "task" or not result_ty.args:
+            raise self.fail("`spawn` result type was not settled", expr)
+        payload = result_ty.args[0]
+        if payload.kind == "unknown":
+            raise self.fail("no settled type for a task result", expr)
+        suffix = self.payload_name(payload)
+        self.tasks[suffix] = payload
+        storage = self.task_storage(payload)
+        self.task_seq += 1
+        seq = self.task_seq
+        fields: list[tuple[str, str, str]] = []
+        for index, arg in enumerate(future.args):
+            arg_ty = arg.ty or Ty("unknown")
+            fields.append(
+                (f"_{index}", self.task_storage(arg_ty), self.value(arg, arg_ty))
+            )
+        if fields:
+            ctx_def = (
+                f"typedef struct {{ "
+                + " ".join(f"{storage_name} {field};" for field, storage_name, _ in fields)
+                + f" }} _PlTaskCtx_{seq};"
+            )
+        else:
+            ctx_def = f"typedef struct {{ char _unit; }} _PlTaskCtx_{seq};"
+        call_args = ", ".join(f"ctx->_{index}" for index in range(len(future.args)))
+        if payload.kind == "unit":
+            body = f"    (void){func}({call_args});\n    *out = 0;"
+        else:
+            body = f"    *out = {func}({call_args});"
+        runner_def = (
+            f"static void _PlTaskRun_{seq}(void *raw, {storage} *out) {{\n"
+            f"    _PlTaskCtx_{seq} *ctx = (_PlTaskCtx_{seq} *)raw;\n"
+            f"{body}\n"
+            "}"
+        )
+        self.task_sites.append(ctx_def + "\n" + runner_def)
+        lines = [
+            f"_PlTaskCtx_{seq} *_pl_ctx = (_PlTaskCtx_{seq} *)malloc(sizeof(_PlTaskCtx_{seq}));"
+        ]
+        for field, _, code in fields:
+            lines.append(f"_pl_ctx->{field} = {code};")
+        lines.append(
+            f"_PlTask_{suffix} *_pl_task = _pl_task_{suffix}_new((void *)_pl_ctx, _PlTaskRun_{seq});"
+        )
+        lines.append("_pl_task;")
+        return "({ " + " ".join(lines) + " })"
+
+    def select_macro(self, expr: irl.EMacro) -> str:
+        """The first arm runs; later arms stay unstarted (lazy task model)."""
+        if expr.select_error:
+            raise self.fail(expr.select_error, expr)
+        arms = expr.select_arms
+        if not arms:
+            raise self.fail("`select!` needs at least one arm", expr)
+        result_ty = expr.ty
+        if result_ty is None or not result_ty.is_known:
+            raise self.fail("`select!` result type was not settled", expr)
+        binding, future, handler = arms[0]
+        future_ty = future.ty or Ty("unknown")
+        payload = (
+            future_ty.args[0]
+            if future_ty.kind == "task" and future_ty.args
+            else future_ty
+        )
+        if payload.kind == "unknown":
+            raise self.fail("`select!` arm future type was not settled", expr)
+        future_code = self.expr(future)
+        if future_ty.kind == "task":
+            suffix = self.payload_name(payload)
+            self.tasks[suffix] = payload
+            if payload.kind != "unit":
+                self.c_type(payload, "select future value")
+            future_code = f"_pl_task_{suffix}_join({future_code})"
+        arm_temp = self.temp("arm")
+        if payload.kind == "unit":
+            future_stmt = f"long long {arm_temp} = 0; {future_code};"
+        else:
+            storage = self.c_type(payload, "select future value")
+            future_stmt = f"{storage} {arm_temp} = {future_code};"
+        with self.name_scope():
+            self.cnames[binding] = arm_temp
+            if result_ty.kind == "unit":
+                handler_code = self.expr(handler)
+                return f"({{ {future_stmt} {handler_code}; }})"
+            result_temp = self.temp("sel")
+            handler_code = self.value(handler, result_ty)
+            result_storage = self.c_type(result_ty, "select result")
+            return (
+                f"({{ {future_stmt} {result_storage} {result_temp} = "
+                f"{handler_code}; {result_temp}; }})"
+            )
 
     def expr_method(self, expr: irl.EMethod) -> str:
         recv = self.wrap(expr.receiver)
@@ -1317,7 +1798,7 @@ class C99Lane(Lane):
             if name == "to_upper":
                 self.uses_upper = True
                 return f"_pl_upper({recv})"
-            if name in {"trim", "clone", "to_owned"}:
+            if name in {"trim", "clone", "to_owned", "to_string"}:
                 return recv
             if name == "contains":
                 return f"(strstr({recv}, {args[0]}) != NULL)"
@@ -1342,27 +1823,53 @@ class C99Lane(Lane):
         raise self.fail(f"`{name}` on {ty.text} has no C form", expr)
 
     def expr_try(self, expr: irl.ETryOp) -> str:
-        """`expr?` inside a function whose declared return is a Result.
+        """`expr?` inside a function whose declared return is a Result or Option.
 
         `return` inside a GNU statement expression leaves the enclosing
         function, which is exactly the propagation `?` asks for.
         """
         inner = expr.expr.ty
-        if inner is None or inner.kind != "result":
-            raise self.fail("`?` on a value that is not a Result", expr)
-        suffix = self.payload_name(inner.args[0])
-        self.c_type(inner, "Result")
+        if inner is None or inner.kind not in {"result", "opt"}:
+            raise self.fail("`?` on a value that is not a Result or Option", expr)
+        if inner.kind == "result":
+            suffix = self.payload_name(inner.args[0])
+            storage = "Result"
+            ok_field = "ok"
+            err_field = "error"
+            value_field = "value"
+        else:
+            suffix = self.payload_name(inner.args[0] if inner.args else Ty("unknown"))
+            storage = "Option"
+            ok_field = "has"
+            err_field = None
+            value_field = "value"
+        self.c_type(inner, storage)
         ret = self.ret_ty
         if ret is None:
             raise self.fail("`?` outside a function", expr)
-        if ret.kind != "result":
-            raise self.fail("`?` in a function whose return is not a Result", expr)
+        if ret.kind != inner.kind:
+            raise self.fail(
+                "`?` in a function whose return is not a " + inner.kind.capitalize(),
+                expr,
+            )
         carried = self.temp("q")
+        defer_lines = self._defer_lines_from(0)
+        defer_prefix = (" ".join(defer_lines) + " ") if defer_lines else ""
+        if inner.kind == "result":
+            err_lines = self._errdefer_lines()
+            err_prefix = (" ".join(err_lines) + " ") if err_lines else ""
+            cond = f"!{carried}.{ok_field}"
+            early = (
+                f"{err_prefix}{defer_prefix}return _pl_res_{suffix}_err({carried}.{err_field});"
+            )
+        else:
+            cond = f"!{carried}.{ok_field}"
+            early = f"{defer_prefix}return _pl_opt_{suffix}_none();"
         return (
             "({ "
-            f"{self.c_type(inner, 'Result')} {carried} = {self.expr(expr.expr)}; "
-            f"if (!{carried}.ok) {{ return _pl_res_{suffix}_err({carried}.error); }} "
-            f"{carried}.value; "
+            f"{self.c_type(inner, storage)} {carried} = {self.expr(expr.expr)}; "
+            f"if ({cond}) {{ {early} }} "
+            f"{carried}.{value_field}; "
             "})"
         )
 
@@ -1595,23 +2102,41 @@ class C99Lane(Lane):
         lines.append("})")
         return " ".join(lines)
 
-    def block_to_lines(self, block: irl.Block, lines: list[str]) -> None:
+    def block_to_lines(
+        self, block: irl.Block, lines: list[str], *, loop_body: bool = False
+    ) -> None:
         with self.name_scope():
-            for stmt in block.stmts:
-                self.sub_stmt(stmt, lines)
-            if block.tail is not None:
-                code = self.expr(block.tail)
-                if code and code != "0":
-                    lines.append(f"{code};")
+            self.defers.append([])
+            if loop_body:
+                self.loop_scopes.append(len(self.defers) - 1)
+            try:
+                for stmt in block.stmts:
+                    self.sub_stmt(stmt, lines)
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    lines.append(line)
+                if block.tail is not None:
+                    code = self.expr(block.tail)
+                    if code and code != "0":
+                        lines.append(f"{code};")
+            finally:
+                if loop_body and self.loop_scopes:
+                    self.loop_scopes.pop()
+                self.defers.pop()
 
     def branch_value(
         self, block: irl.Block, tmp: str, lines: list[str], ty: Ty | None = None
     ) -> None:
         with self.name_scope():
-            for stmt in block.stmts:
-                self.sub_stmt(stmt, lines)
-            if block.tail is not None:
-                lines.append(f"{tmp} = {self.value(block.tail, ty)};")
+            self.defers.append([])
+            try:
+                for stmt in block.stmts:
+                    self.sub_stmt(stmt, lines)
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    lines.append(line)
+                if block.tail is not None:
+                    lines.append(f"{tmp} = {self.value(block.tail, ty)};")
+            finally:
+                self.defers.pop()
 
     def sub_stmt(self, stmt: irl.Stmt, lines: list[str]) -> None:
         buffer = Emitter()
@@ -1665,17 +2190,24 @@ class C99Lane(Lane):
         )
         if ty.kind != "unit":
             lines.append(f"{self.c_type(ty, 'match result')} {tmp} = {self.zero(ty)};")
-        first = True
-        for arm in expr.arms:
+        # A guard may read a name the pattern binds, so the bindings have to
+        # exist before the guard is evaluated. C has no assignment expression
+        # that also declares, so each arm binds first inside its own block and
+        # the guard becomes a nested test; a failed guard falls through to the
+        # next arm through the shared `_pg_matched` flag.
+        lines.append("int _pg_matched = 0;")
+        for index, arm in enumerate(expr.arms):
             cond = self.test(arm.pattern, subject)
-            if arm.guard is not None:
-                guard = self.expr(arm.guard)
-                cond = f"({cond}) && ({guard})" if cond != "1" else guard
-            lines.append(f"{'if' if first else '} else if'} ({cond}) {{")
-            first = False
+            if index == 0:
+                lines.append(f"if ({cond}) {{")
+            else:
+                lines.append(f"if (!_pg_matched && ({cond})) {{")
             decls, assigns = self.bind(arm.pattern, subject)
             lines.extend(decls)
             lines.extend(assigns)
+            if arm.guard is not None:
+                guard = self.expr(arm.guard)
+                lines.append(f"if ({guard}) {{")
             body = arm.body
             if isinstance(body, irl.EBlock):
                 if ty.kind == "unit":
@@ -1688,8 +2220,12 @@ class C99Lane(Lane):
                     lines.append(f"{code};")
             else:
                 lines.append(f"{tmp} = {self.value(body, ty)};")
-        if expr.arms:
+            lines.append("_pg_matched = 1;")
+            if arm.guard is not None:
+                lines.append("}")
             lines.append("}")
+        if not expr.arms:
+            lines.append("")
         if ty.kind != "unit":
             lines.append(f"{tmp};")
         lines.append("})")
@@ -1702,15 +2238,21 @@ class C99Lane(Lane):
         if ty.kind != "unit":
             lines.append(f"{self.c_type(ty, 'block result')} {tmp};")
         with self.name_scope():
-            for stmt in expr.body.stmts:
-                self.sub_stmt(stmt, lines)
-            if expr.body.tail is not None:
-                code = self.expr(expr.body.tail)
-                if ty.kind == "unit":
-                    if code and code != "0":
-                        lines.append(f"{code};")
-                else:
-                    lines.append(f"{tmp} = {code};")
+            self.defers.append([])
+            try:
+                for stmt in expr.body.stmts:
+                    self.sub_stmt(stmt, lines)
+                for line in self._defer_lines_from(len(self.defers) - 1):
+                    lines.append(line)
+                if expr.body.tail is not None:
+                    code = self.expr(expr.body.tail)
+                    if ty.kind == "unit":
+                        if code and code != "0":
+                            lines.append(f"{code};")
+                    else:
+                        lines.append(f"{tmp} = {code};")
+            finally:
+                self.defers.pop()
         if ty.kind != "unit":
             lines.append(f"{tmp};")
         lines.append("})")
@@ -1735,7 +2277,7 @@ class C99Lane(Lane):
                 raise self.fail("a labelled loop", expr)
             self.out.line("while (1) {")
             with self.out.indent():
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         if isinstance(expr, irl.EWhile):
@@ -1743,7 +2285,7 @@ class C99Lane(Lane):
                 raise self.fail("a labelled loop", expr)
             self.out.line(f"while ({self.expr(expr.cond)}) {{")
             with self.out.indent():
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         if isinstance(expr, irl.EFor):
@@ -1760,7 +2302,7 @@ class C99Lane(Lane):
                 f"for (long long {var} = {start}; {var} {op} {self.expr(expr.iter.end)}; {var} += 1) {{"
             )
             with self.out.indent():
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         if isinstance(expr, irl.EWhileLet):
@@ -1793,7 +2335,7 @@ class C99Lane(Lane):
                     self.out.line(line)
                 if expr.guard is not None:
                     self.out.line(f"if (!({self.expr(expr.guard)})) {{ break; }}")
-                self.block_stmts(expr.body)
+                self.block_stmts(expr.body, loop_body=True)
             self.out.line("}")
             return
         raise self.fail("not a loop", expr)
@@ -1802,7 +2344,7 @@ class C99Lane(Lane):
         if expr.label is not None:
             raise self.fail("a labelled loop", expr)
         lines = ["({", "while (1) {"]
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
@@ -1812,7 +2354,7 @@ class C99Lane(Lane):
             raise self.fail("a labelled loop", expr)
         cond = self.expr(expr.cond)
         lines = ["({", f"while ({cond}) {{"]
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
@@ -1840,7 +2382,7 @@ class C99Lane(Lane):
         lines.extend(assigns)
         if expr.guard is not None:
             lines.append(f"if (!({self.expr(expr.guard)})) {{ break; }}")
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
@@ -1863,7 +2405,7 @@ class C99Lane(Lane):
             "({",
             f"for (long long {var} = {start}; {var} {op} {end}; {var} += 1) {{",
         ]
-        self.block_to_lines(expr.body, lines)
+        self.block_to_lines(expr.body, lines, loop_body=True)
         lines.append("}")
         lines.append("})")
         return " ".join(lines)
@@ -2050,24 +2592,220 @@ class C99Lane(Lane):
 
     # -- printing --------------------------------------------------------
 
-    def conversion(self, ty: Ty | None) -> str:
+    def _parse_format_spec(self, spec: str):
+        """Parse a Rust format spec subset. Returns dict or None if unparseable."""
+        s = spec
+        align = None
+        fill = None
+        # fill + align
+        if len(s) >= 2 and s[1] in "<>^":
+            fill = s[0]
+            if fill != " ":
+                return None
+            align = s[1]
+            s = s[2:]
+        elif len(s) >= 1 and s[0] in "<>^":
+            align = s[0]
+            s = s[1:]
+        # sign
+        sign = ""
+        if s and s[0] in "+- ":
+            sign = s[0]
+            s = s[1:]
+        # #
+        hash_flag = False
+        if s.startswith("#"):
+            hash_flag = True
+            s = s[1:]
+        # 0 flag
+        zero = False
+        if s.startswith("0"):
+            zero = True
+            s = s[1:]
+        # width
+        width = ""
+        while s and s[0].isdigit():
+            width += s[0]
+            s = s[1:]
+        # precision
+        precision = None
+        if s.startswith("."):
+            s = s[1:]
+            prec = ""
+            while s and s[0].isdigit():
+                prec += s[0]
+                s = s[1:]
+            precision = prec
+        typ = s
+        s = ""
+        # validate typ charset
+        if typ not in {"", "d", "x", "X", "o", "b", "s", "c"}:
+            return None
+        return {
+            "align": align,
+            "fill": fill,
+            "sign": sign,
+            "hash": hash_flag,
+            "zero": zero,
+            "width": width,
+            "precision": precision,
+            "type": typ,
+        }
+
+    def conversion(self, ty: Ty | None, spec: str = "") -> str:
         if ty is None:
-            return "%lld"
-        if ty.kind == "i64":
-            return "%lld"
-        if ty.kind == "f64":
-            return "%s"
-        if ty.kind == "bool":
-            # `{}` on a bool prints `true`/`false`, not `1`/`0`: the two lanes
-            # must agree on what a program prints, and the reference says words.
-            return "%s"
-        if ty.kind == "char":
-            return "%c"
-        if ty.kind == "str":
-            return "%s"
-        if ty.kind == "struct":
+            ty_kind = "i64"
+        else:
+            ty_kind = ty.kind
+        # Base conversion for a bare `{}`.
+        if ty_kind == "i64":
+            base_letter = "d"
+            base = "%lld"
+        elif ty_kind == "f64":
+            base_letter = "s"  # floats go through _pl_f64 -> string
+            base = "%s"
+        elif ty_kind == "bool":
+            base_letter = "s"
+            base = "%s"
+        elif ty_kind == "char":
+            base_letter = "c"
+            base = "%c"
+        elif ty_kind == "str":
+            base_letter = "s"
+            base = "%s"
+        elif ty_kind == "struct":
             raise self.fail(f"printing a {ty.text} has no C form")
-        return "%lld"
+        elif ty_kind == "result":
+            raise self.fail(f"printing a {ty.text} has no C form")
+        else:
+            base_letter = "d"
+            base = "%lld"
+
+        if spec == "":
+            return base
+        # `?` is handled by the caller before reaching here; reject unknown.
+        if spec == "?":
+            if ty_kind in {"i64", "f64", "bool", "char", "str"}:
+                return base
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+
+        parsed = self._parse_format_spec(spec)
+        if parsed is None:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+
+        if ty_kind == "str":
+            if parsed["align"] == "^":
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "s"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] or parsed["sign"] or parsed["zero"]:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            align_flag = "-" if parsed["align"] == "<" else ""
+            width = parsed["width"]
+            prec = parsed["precision"]
+            if prec is not None:
+                if width:
+                    return f"%{align_flag}{width}.{prec}s"
+                return f"%.{prec}s"
+            if width:
+                return f"%{align_flag}{width}s"
+            return "%s"
+
+        if ty_kind == "bool":
+            if parsed["align"] == "^":
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "s"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["precision"] is not None:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] or parsed["sign"] or parsed["zero"]:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            align_flag = "-" if parsed["align"] == "<" else ""
+            width = parsed["width"]
+            if width:
+                return f"%{align_flag}{width}s"
+            return "%s"
+
+        if ty_kind == "char":
+            if parsed["align"] == "^":
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "c"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["precision"] is not None:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] or parsed["sign"] or parsed["zero"]:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            align_flag = "-" if parsed["align"] == "<" else ""
+            width = parsed["width"]
+            if width:
+                return f"%{align_flag}{width}c"
+            return "%c"
+
+        if ty_kind == "f64":
+            if parsed["align"] == "^":
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["type"] not in {"", "f", "e", "E", "g", "G"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            if parsed["hash"] and parsed["type"] not in {"e", "E", "g", "G", "a", "A"}:
+                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+            # Width/align only: keep the shortest round-trip printer.
+            if (
+                parsed["precision"] is None
+                and parsed["type"] == ""
+                and not parsed["sign"]
+                and not parsed["hash"]
+                and not parsed["zero"]
+            ):
+                align_flag = "-" if parsed["align"] == "<" else ""
+                width = parsed["width"]
+                if width:
+                    return f"%{align_flag}{width}s"
+                return "%s"
+            # sign/zero/hash require a numeric format; fall through.
+            align_flag = "-" if parsed["align"] == "<" else ""
+            sign_flag = "+" if parsed["sign"] == "+" else (" " if parsed["sign"] == " " else "")
+            hash_flag = "#" if parsed["hash"] else ""
+            zero = "0" if parsed["zero"] else ""
+            width = parsed["width"]
+            prec = parsed["precision"]
+            prec_str = f".{prec}" if prec is not None else ""
+            letter = parsed["type"] if parsed["type"] else "f"
+            return f"%{align_flag}{sign_flag}{hash_flag}{zero}{width}{prec_str}{letter}"
+
+        # i64
+        if parsed["align"] == "^":
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        if parsed["precision"] is not None:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        typ = parsed["type"]
+        if typ in {"", "d"}:
+            letter = "d"
+        elif typ == "x":
+            letter = "x"
+        elif typ == "X":
+            letter = "X"
+        elif typ == "o":
+            letter = "o"
+        else:
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        # binary has no printf letter: reject.
+        if parsed["type"] == "b":
+            raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+        flags = ""
+        if parsed["align"] == "<":
+            flags += "-"
+        if parsed["hash"]:
+            flags += "#"
+        if parsed["sign"] == "+":
+            flags += "+"
+        elif parsed["sign"] == " ":
+            flags += " "
+        zero = "0" if parsed["zero"] else ""
+        width = parsed["width"]
+        # zero-pad only meaningful with width; keep as requested.
+        conv = "%" + flags + zero + width + "ll" + letter
+        # octal/hex don't take 'll'? they do: %llx, %llo, %llX
+        return conv
 
     def printf(self, args: list[irl.Expr], newline: bool) -> str:
         tail = "\n" if newline else ""
@@ -2078,31 +2816,32 @@ class C99Lane(Lane):
         if args and isinstance(args[0], irl.EStr):
             pieces, specs = split_format_fields(args[0].value)
             escaped = [piece.replace("%", "%%") for piece in pieces]
-            conversions = [self.conversion(arg.ty) for arg in args[1:]]
-            if len(conversions) != len(specs):
+            if len(specs) != len(args) - 1:
                 raise self.fail(
                     "a format string whose placeholder count does not match its arguments"
                 )
+            # Validate each spec and build its conversion.
+            conversions = []
             for spec, arg in zip(specs, args[1:]):
                 if spec == "":
+                    conversions.append(self.conversion(arg.ty, ""))
                     continue
-                # `{:?}` on a scalar prints the value itself; on a string it
-                # quotes it, which a `%s` conversion would silently drop. Any
-                # other spec is alignment or a base this printf cannot express,
-                # and dropping it would print the right value in the wrong shape.
                 if (
                     spec == "?"
                     and arg.ty is not None
                     and arg.ty.kind in {"i64", "f64", "bool", "char"}
                 ):
+                    conversions.append(self.conversion(arg.ty, "?"))
                     continue
-                raise self.fail(f"the format spec `{{:{spec}}}` has no C form")
+                # Supported subset (G-06): validate by building conversion.
+                conversions.append(self.conversion(arg.ty, spec))
             body = escaped[0]
             for index, conv in enumerate(conversions):
                 body += conv + escaped[index + 1]
             body += tail
             values = [
-                self.printf_value(arg, conv) for arg, conv in zip(args[1:], conversions)
+                self.printf_value(arg, conv, spec)
+                for arg, conv, spec in zip(args[1:], conversions, specs)
             ]
             template = c_string(body)
         else:
@@ -2115,13 +2854,16 @@ class C99Lane(Lane):
         call = f"printf({template}" + (f", {', '.join(values)}" if values else "") + ")"
         return call
 
-    def printf_value(self, arg: irl.Expr, conversion: str) -> str:
+    def printf_value(self, arg: irl.Expr, conversion: str, spec: str = "") -> str:
         """The argument for one conversion; floats go through `_pl_f64`."""
         inner = self.expr(arg)
-        if conversion == "%s" and arg.ty is not None and arg.ty.kind == "f64":
+        if arg.ty is not None and arg.ty.kind == "f64" and conversion.endswith("s"):
             return f"_pl_f64((double)({inner}))"
-        if conversion == "%s" and arg.ty is not None and arg.ty.kind == "bool":
+        if arg.ty is not None and arg.ty.kind == "bool" and conversion.endswith("s"):
             return f'(({inner}) ? "true" : "false")'
+        if arg.ty is not None and arg.ty.kind == "str" and spec == "?":
+            self.uses_debug_str = True
+            return f"_pl_debug_str({inner})"
         return inner
 
     def expr_macro(self, expr: irl.EMacro) -> str:
@@ -2130,4 +2872,11 @@ class C99Lane(Lane):
             return self.printf(expr.args, newline=True)
         if name == "print":
             return self.printf(expr.args, newline=False)
+        if name == "select":
+            return self.select_macro(expr)
+        if name == "join":
+            raise self.fail(
+                "`join!` needs a coroutine runtime, which this lane does not model",
+                expr,
+            )
         raise self.fail(f"the `{expr.path}` macro has no C form", expr)

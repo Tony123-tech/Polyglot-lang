@@ -5,7 +5,7 @@
 <!-- md-i18n-switcher: end -->
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-6534%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-7084%20passing-brightgreen)
 ![Backends](https://img.shields.io/badge/backends-6-informational)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -168,6 +168,9 @@ page claims only what the exporter writes.
   have caught it (`make corner-cases`).
 - [bench/README.md](bench/README.md) — the four benchmark workloads, what each
   measures, and why the checksum matters more than the timing.
+- `tools/auto_audit_fix.py` — the static audit daemon. Run `make audit` for a
+  dry run, `--list-rules` for rule names, `--only RULE,...` to filter, and
+  `--summary`/`--json`/`--diff` for counts and comparisons.
 - [docs/error-codes.md](docs/error-codes.md) — `E001`–`E019` with meanings and SPEC clauses.
 - [docs/spec-16-region-gc.md](docs/spec-16-region-gc.md) — the experimental
   Region-GC model: two regions, one placement rule, the negative cases it must
@@ -179,7 +182,7 @@ page claims only what the exporter writes.
 
 New here? Take the [five-minute tour](docs/tour.md), then read [GUIDE.md](GUIDE.md) for the longer path.
 
-**Current test status:** 6534 passed, 5 skipped, 874 deselected
+**Current test status:** 7084 passed, 37 skipped, 35 failed
 (`pytest -q`, 6534 of 6557 collected plus 3 `xfail`, one full run on 2026-12-30
 at `5120e25` that took thirty-three minutes at `-n auto` on an 8-core VM with
 `cargo` found on `PATH`; 15 of the 6557 fail on that tree and are named in

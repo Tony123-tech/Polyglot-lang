@@ -398,6 +398,7 @@ class Monomorphizer:
         placeholder = ast.StructDecl(
             decl.line, decl.col, concrete, [], [], decl.is_pub, span=decl.span
         )
+        placeholder.from_stdlib = decl.from_stdlib
         self.struct_instances[key] = placeholder
         self.generated_structs.append(placeholder)
         mapping = {param.name: arg for param, arg in zip(params, args)}
@@ -521,6 +522,7 @@ class Monomorphizer:
             [],
             span=impl.span,
         )
+        new_impl.from_stdlib = impl.from_stdlib
         for item in impl.items:
             if isinstance(item, ast.FnDecl):
                 clone = copy.deepcopy(item)
@@ -1944,6 +1946,12 @@ class Monomorphizer:
             return receiver.args[0]
         if call.method == "clone":
             return receiver
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name == "String"
+            and call.method in {"push", "push_str"}
+        ):
+            return _atomic_type("()")
         return None
 
     def _block_type(

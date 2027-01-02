@@ -66,7 +66,7 @@ def _assigned_names(body: Block) -> set[str]:
         if isinstance(node, Assign):
             target = node.target
             while isinstance(target, (Field, Index)):
-                target = target.receiver if isinstance(target, Field) else target.base
+                target = getattr(target, "receiver", getattr(target, "base", target))
             if isinstance(target, Ident):
                 names.add(target.name)
         elif isinstance(node, CompoundAssign) and isinstance(node.target, Ident):

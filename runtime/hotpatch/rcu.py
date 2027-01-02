@@ -173,7 +173,7 @@ class RcuDomain:
                         reclaimed=reclaimed,
                         operation="synchronize",
                     )
-                except Exception:  # noqa: S110 - telemetry is diagnostic-only
+                except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry is diagnostic-only
                     pass
             return reclaimed
 
@@ -260,7 +260,7 @@ class AstEpochManager:
                 version=version,
                 publications=self.publications,
             )
-        except Exception:  # noqa: S110 - telemetry must never break publish
+        except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never break publish
             pass
         return version
 

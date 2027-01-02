@@ -1481,11 +1481,14 @@ class _ExpressionInferrer:
             branch_types: list[ast.Type | None] = []
             for arm in expr.arms:
                 arm_env = dict(env)
-                if (
-                    isinstance(scrutinee, ast.TypeName)
-                    and scrutinee.name in self.enum_variants
-                ):
-                    self._bind_arm_pattern(arm, scrutinee, arm_env)
+                pattern_ty = (
+                    scrutinee
+                    if isinstance(scrutinee, ast.Type)
+                    else self._fresh()
+                )
+                self._bind_pattern(arm.pattern, pattern_ty, arm_env)
+                if arm.guard is not None:
+                    self._infer(arm.guard, arm_env, _atomic("bool"))
                 branch_types.append(
                     self._infer(arm.body, arm_env, expected)
                     if arm.body is not None
@@ -1559,7 +1562,12 @@ class _ExpressionInferrer:
                 return _resolve_type(expected, self.substitution)
             inner = self._infer(expr.value, env)
             return ast.TypeName(expr.line, expr.col, "Result", [inner] if inner else [])
-        if isinstance(expr, (ast.Try, ast.Await)):
+        if isinstance(expr, ast.Await):
+            # `await` yields the async function's result type unchanged; it does
+            # not unwrap an `Option`/`Result` carrier (that is `?`'s job).
+            inner = self._infer(expr.expr, env)
+            return inner
+        if isinstance(expr, ast.Try):
             inner = self._infer(expr.expr, env)
             # `?` unwraps the carrier: `Option<T>`/`Result<T, E>` both yield T.
             if (
@@ -1568,7 +1576,7 @@ class _ExpressionInferrer:
                 and inner.args
             ):
                 return inner.args[0]
-            if isinstance(expr, ast.Try) and inner is not None:
+            if inner is not None:
                 self._report(
                     "E014",
                     "`?` needs `Option<T>` or `Result<T, E>`, found "
@@ -1795,6 +1803,14 @@ class _ExpressionInferrer:
             if value_arg is not None:
                 self._infer(value_arg, env, receiver.args[0])
             return _atomic("()")
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name == "String"
+            and call.method in {"push", "push_str"}
+        ):
+            for arg in call.args:
+                self._infer(arg, env)
+            return _atomic("()")
         for arg in call.args:
             self._infer(arg, env)
         if (
@@ -1835,6 +1851,14 @@ class _ExpressionInferrer:
             return _atomic("bool")
         if call.method in {"to_string", "trim", "to_uppercase", "to_lowercase"}:
             return _atomic("String")
+        if (
+            isinstance(receiver, ast.TypeName)
+            and receiver.name == "String"
+            and call.method in {"push", "push_str"}
+        ):
+            for arg in call.args:
+                self._infer(arg, env)
+            return _atomic("()")
         if call.method == "clone":
             return receiver
         if (

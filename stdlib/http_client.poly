@@ -310,7 +310,7 @@ fn post_once(url: String, body: String, timeout_ms: i64) -> Result<Reply, String
         return Err(format!("url: {}", endpoint.problem));
     }
     let mut none: Vec<HeaderPair> = Vec::new();
-    let size = body.chars().len() as i64;
+    let size = body.as_bytes().len() as i64;
     let mut head = request_head("POST".to_string(), endpoint.clone(), size, none.clone())?;
     if size > 0 {
         head = format!("{}{}", head, body);

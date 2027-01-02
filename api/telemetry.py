@@ -244,7 +244,7 @@ def _hotpatch_bridge(event: str, payload: dict[str, Any]) -> None:
             diagnostic=_HOTPATCH_DIAGNOSTICS.get(name),
             detail=_hotpatch_detail(payload),
         )
-    except Exception:  # noqa: S110 - telemetry must never break runtime
+    except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never break runtime
         pass
 
 
@@ -258,7 +258,12 @@ def _ensure_hotpatch_bridge() -> None:
         return
     try:
         _hotpatch_unsubscribe = subscribe(_hotpatch_bridge)
-    except Exception:  # pragma: no cover - runtime bus is optional
+    except (
+        RuntimeError,
+        OSError,
+        ValueError,
+        TypeError,
+    ):  # pragma: no cover - runtime bus is optional
         _hotpatch_unsubscribe = None
 
 
@@ -269,7 +274,7 @@ def _resubscribe_hotpatch_bridge() -> None:
     if unsubscribe is not None:
         try:
             unsubscribe()
-        except Exception:  # noqa: S110 - defensive
+        except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - defensive
             pass
     _ensure_hotpatch_bridge()
 

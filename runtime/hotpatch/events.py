@@ -51,7 +51,7 @@ def emit(event: str, **payload: Any) -> None:
     for callback in callbacks:
         try:
             callback(message, data)
-        except Exception:  # noqa: S110 - telemetry must never break runtime
+        except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never break runtime
             pass
 
 

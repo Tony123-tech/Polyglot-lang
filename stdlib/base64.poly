@@ -6,53 +6,49 @@ fn b64_alphabet() -> Vec<char> {
 
 pub fn base64_encode(data: Vec<u8>) -> String {
     let chars = b64_alphabet();
-    let mut out = String::new();
+    let mut parts: Vec<String> = Vec::new();
     let mut i = 0;
     while i + 2 < data.len() {
         let value = (data[i] as i64) * 65536 + (data[i + 1] as i64) * 256 + (data[i + 2] as i64);
-        out = format!(
-            "{}{}{}{}{}",
-            out,
+        parts.push(format!(
+            "{}{}{}{}",
             chars[(value / 262144) as usize].to_string(),
             chars[((value / 4096) % 64) as usize].to_string(),
             chars[((value / 64) % 64) as usize].to_string(),
             chars[(value % 64) as usize].to_string()
-        );
+        ));
         i = i + 3;
     }
     if i < data.len() {
         let first = data[i] as i64;
         if i + 1 < data.len() {
             let value = first * 65536 + (data[i + 1] as i64) * 256;
-            out = format!(
-                "{}{}{}{}=",
-                out,
+            parts.push(format!(
+                "{}{}{}=",
                 chars[(value / 262144) as usize].to_string(),
                 chars[((value / 4096) % 64) as usize].to_string(),
                 chars[((value / 64) % 64) as usize].to_string()
-            );
+            ));
         } else {
             let value = first * 65536;
-            out = format!(
-                "{}{}{}==",
-                out,
+            parts.push(format!(
+                "{}{}==",
                 chars[(value / 262144) as usize].to_string(),
                 chars[((value / 4096) % 64) as usize].to_string()
-            );
+            ));
         }
     }
-    out
+    parts.join("".to_string())
 }
 
 fn base64_value(c: char) -> i64 {
-    let text = c.to_string();
-    let alphabet_chars = b64_alphabet();
-    let mut i = 0;
-    while i < alphabet_chars.len() {
-        if alphabet_chars[i].to_string() == text { return i as i64; }
-        i = i + 1;
-    }
-    -1
+    let code = c.to_string().as_bytes()[0] as i64;
+    if code >= 65 && code <= 90 { return code - 65; }
+    if code >= 97 && code <= 122 { return code - 97 + 26; }
+    if code >= 48 && code <= 57 { return code - 48 + 52; }
+    if code == 43 { return 62; }
+    if code == 47 { return 63; }
+    return -1;
 }
 
 pub fn base64_decode(text: String) -> Vec<u8> {

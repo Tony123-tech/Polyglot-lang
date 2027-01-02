@@ -110,7 +110,7 @@ impl Connection {
         if self.closed {
             return Err("connection is closed".to_string());
         }
-        let size = text.chars().len() as i64;
+        let size = text.as_bytes().len() as i64;
         let written = __tcp_send(self.socket, text)?;
         if written != size {
             return Err(format!("short write: {} of {} bytes", written, size));
@@ -133,7 +133,7 @@ impl Connection {
             return Ok(0);
         }
         let chunk = __tcp_recv(self.socket, self.max_bytes, self.timeout_ms)?;
-        let size = chunk.chars().len() as i64;
+        let size = chunk.as_bytes().len() as i64;
         if size == 0 {
             return Ok(0);
         }

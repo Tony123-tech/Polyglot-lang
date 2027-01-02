@@ -2186,6 +2186,73 @@ def test_seam_names_match_docs_translator_fake_and_module() -> None:
     assert used == docs, f"docs seam list differs: {sorted(used ^ docs)}"
 
 
+def test_find_text_mode_binds_element_and_elements(monkeypatch) -> None:
+    class InvalidSelectorException(Exception):
+        pass
+
+    class TimeoutException(Exception):
+        pass
+
+    class StaleElementReferenceException(Exception):
+        pass
+
+    class By:
+        XPATH = "xpath"
+
+    class EC:
+        @staticmethod
+        def presence_of_element_located(locator):
+            return ("one", locator)
+
+        @staticmethod
+        def presence_of_all_elements_located(locator):
+            return ("all", locator)
+
+    seen = []
+
+    class WebDriverWait:
+        def __init__(self, driver, seconds):
+            self.driver = driver
+            self.seconds = seconds
+
+        def until(self, condition):
+            seen.append(condition)
+            return "Element" if condition[0] == "one" else ["A", "B"]
+
+    monkeypatch.setattr(
+        translator_module,
+        "_selenium_wait_imports",
+        lambda: (
+            InvalidSelectorException,
+            TimeoutException,
+            StaleElementReferenceException,
+            By,
+            EC,
+            WebDriverWait,
+        ),
+    )
+    monkeypatch.setattr(
+        translator_module,
+        "_SELENIUM_BROWSERS",
+        {7: {"driver": object(), "elements": {}}},
+    )
+    monkeypatch.setattr(translator_module, "_SELENIUM_NEXT_HANDLE", [0])
+
+    one = translator_module._selenium_find_text_mode(7, " Save ", 100, False, True)
+    assert one.is_ok()
+    handle = one.unwrap()
+    assert translator_module._SELENIUM_BROWSERS[7]["elements"][handle] == "Element"
+
+    many = translator_module._selenium_find_text_mode(7, "Save", 100, True, True)
+    assert many.is_ok()
+    handles = many.unwrap()
+    assert [
+        translator_module._SELENIUM_BROWSERS[7]["elements"][item]
+        for item in handles
+    ] == ["A", "B"]
+    assert [condition[0] for condition in seen] == ["one", "all"]
+
+
 def test_host_exit_cleanup_quits_remaining_browsers(monkeypatch) -> None:
     class Driver:
         def __init__(self) -> None:

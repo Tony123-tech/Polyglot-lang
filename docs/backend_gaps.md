@@ -29,7 +29,7 @@
 | `async fn` 同步呼叫 | `E003` 拒絕（2026-12-22） | 同 reference | ⚠ 直接跑，印 `41` | ⚠ 直接跑，印 `41` | G-03 |
 | tuple 回傳／`let (a, b) = …` | ok | ok | 拒絕 | 拒絕 | G-04 |
 | `iter()` ＋ adapter 鏈 | ok | ok | 拒絕 | 拒絕 | G-05 |
-| `{:>5}` `{:05}` `{:#x}` | ok | ok | 拒絕（spec） | 拒絕（spec） | G-06 |
+| `{:>5}` `{:05}` `{:#x}` | ok | ok | ok（subset） | 拒絕（spec） | G-06 |
 | `{:?}` on `i64`/`bool`/`f64` | ok | ok | ok | ok | — |
 | `{:?}` on `str` | `"ab"` | ok | 拒絕 | 拒絕 | G-07 |
 | `{:?}` on `Result`/`Option` | ok | ok | 拒絕 | 拒絕 | G-07 |
@@ -92,7 +92,8 @@
 
 ### G-06 格式 spec（c99 / zig）
 
-- 現況：`{:>5}` `{:05}` `{:#x}` 一律 `E002`（`` the format spec `{:>5}` has no C form ``）。
+- 現況：c99 lane 現支援 subset：`{:>5}` `{:05}` `{:x}` `{:#x}` `{:o}` `{:X}` on i64，
+  及 `{:>N}` on str；zig 仍 `E002`。
   本輪之前仲差：`split_format` 只認 `{}`，所以連 count 都錯，訊息講「placeholder 數目唔對」——
   呢個係**假診斷**，已修（見 `c99-and-zig-count-only-bare-holes`）。
 - 阻塞：**部分**——一條 spec 令成個檔案拒絕，所以 `println!("{:>5}")` 嘅程式喺 c99/zig 完全編唔到。

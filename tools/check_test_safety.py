@@ -53,7 +53,7 @@ try:
     from tools import check_secrets
 
     SECRET_PATTERNS = check_secrets.PATTERNS
-except Exception:  # pragma: no cover - import fallback for script execution
+except ImportError:  # pragma: no cover - import fallback for script execution
     from check_secrets import PATTERNS as SECRET_PATTERNS  # type: ignore
 
 SHELL_RE = re.compile(r"shell\s*=\s*True")

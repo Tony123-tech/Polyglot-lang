@@ -33,6 +33,7 @@ from backends.c99.compiler import find_cc
 from backends.registry import get_backend
 from compiler.analysis.monomorph import monomorphize
 from compiler.core import ast_nodes as A
+from compiler.core.include_expander import load_program
 from compiler.core.lexer import lex
 from compiler.core.parser import parse
 
@@ -1144,6 +1145,48 @@ def test_unsupported_constructs_are_refused_by_name(source, needle):
     with pytest.raises(C99UnsupportedError) as raised:
         emit(_program(source))
     assert needle in str(raised.value), str(raised.value)
+
+
+def test_user_unsupported_struct_is_refused_even_when_other_functions_succeed():
+    source = "struct Bad { xs: Vec<u8> }\nfn ok() -> i64 { 0 }"
+    with pytest.raises(C99UnsupportedError, match="Vec"):
+        emit(_program(source))
+
+
+def test_user_unsupported_function_is_refused_even_when_other_functions_succeed():
+    source = "fn ok() -> i64 { 0 }\nfn bad(xs: Vec<char>) -> i64 { 0 }"
+    with pytest.raises(C99UnsupportedError, match="Vec<char>"):
+        emit(_program(source))
+
+
+def test_unsupported_stdlib_items_are_skipped_when_prelude_compiles(tmp_path):
+    main = tmp_path / "prelude.poly"
+    main.write_text(
+        'include!("std:prelude");\nfn main() -> i64 { 0 }\n', encoding="utf-8"
+    )
+    program = load_program(main)
+    assert any(
+        isinstance(item, A.FnDecl)
+        and item.from_stdlib
+        and item.name == "from_vec"
+        for item in program.items
+    )
+    namespace = C99Backend(cache_dir=tmp_path).compile(program)
+    assert "abs_i64" in namespace
+    assert "from_vec" not in namespace
+
+
+def test_calling_a_skipped_stdlib_function_reports_its_reason(tmp_path):
+    main = tmp_path / "prelude.poly"
+    main.write_text(
+        'include!("std:prelude");\nfn use_it() -> i64 { from_vec(); 0 }\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(C99UnsupportedError) as raised:
+        emit(load_program(main))
+    message = str(raised.value)
+    assert "from_vec" in message
+    assert "Result ok payload `NdArray`" in message
 
 
 def test_own_parameter_destroys_its_argument_at_tail_exit():

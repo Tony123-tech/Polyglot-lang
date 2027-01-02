@@ -263,6 +263,15 @@ def _module_origin(path: Path) -> str:
     return str(path)
 
 
+def _is_stdlib_path(path: Path) -> bool:
+    """True when *path* is inside the bundled stdlib directory."""
+    try:
+        path.resolve().relative_to(STDLIB_DIR.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 def _expand_items(
     items: list[Item],
     abs_path: Path,
@@ -417,6 +426,8 @@ def _expand_items(
                     modules.update(used.modules)
                     merged_lines.update(used.source_lines)
         modules[id(item)] = _module_origin(abs_path)
+        if _is_stdlib_path(abs_path):
+            item.from_stdlib = True
         expanded.append(item)
     return expanded
 

@@ -1,0 +1,5 @@
+async fn work() -> i64 { 7 }
+
+fn main() {
+    print(block_on(work()));
+}

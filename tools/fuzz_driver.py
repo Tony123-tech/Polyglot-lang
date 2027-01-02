@@ -935,7 +935,7 @@ def run(
             0,
         )
         _fc.save(_guide, BUILD / "coverage.json")
-    except Exception:  # noqa: S110
+    except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110
         pass
     _write_progress(progress_path, stats, cases, candidates, finished=True)
     spent = stats.cases >= cases or stats.seconds >= seconds

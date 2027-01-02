@@ -64,7 +64,7 @@ try:  # pragma: no cover - depends on installation metadata
         VERSION = _package_version("polyglot-lang")
     except PackageNotFoundError:
         VERSION = "0.5.0"
-except Exception:  # pragma: no cover - defensive
+except (OSError, RuntimeError, ValueError):  # pragma: no cover - defensive
     VERSION = "0.4.0"
 
 
@@ -404,7 +404,7 @@ def _record_analyze_telemetry(source: str, result: dict[str, Any]) -> None:
     lex_started = time.perf_counter()
     try:
         lex(source)
-    except Exception:  # noqa: S110 - telemetry must never fail the request
+    except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never fail the request
         pass
     finally:
         samples["lex"] = {"ms": round((time.perf_counter() - lex_started) * 1000, 3)}
@@ -517,7 +517,7 @@ def _record_run_telemetry(source: str, results: list[dict[str, Any]]) -> None:
                 scope=scope or backend,
             )
             _record_hotpatch_telemetry(result)
-        except Exception:  # noqa: S110 - telemetry must never fail the request
+        except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never fail the request
             pass
 
 
@@ -723,7 +723,7 @@ class VisualizerHandler(BaseHTTPRequestHandler):
                 return
             try:
                 _record_analyze_telemetry(source, result)
-            except Exception:  # noqa: S110 - telemetry must never fail the request
+            except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never fail the request
                 pass
             self._send_json(HTTPStatus.OK, result)
             return

@@ -11,13 +11,22 @@ pub fn to_slash(path: String) -> String {
 
 fn has_drive(path: String) -> bool {
     let text = to_slash(path);
-    let pieces = text.split(":");
-    pieces.len() > 1 && pieces[0].len() == 1 && text.contains(":/")
+    let bytes = text.as_bytes();
+    if bytes.len() < 2 || bytes[1] != 58 { return false; }
+    let first = bytes[0];
+    (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+}
+
+fn has_rooted_drive(path: String) -> bool {
+    let text = to_slash(path);
+    if !has_drive(text.clone()) { return false; }
+    let bytes = text.as_bytes();
+    bytes.len() > 2 && bytes[2] == 47
 }
 
 pub fn is_absolute(path: String) -> bool {
     let text = to_slash(path);
-    text.starts_with("/") || has_drive(text)
+    text.starts_with("/") || has_rooted_drive(text)
 }
 
 pub fn join_path(parts: Vec<String>) -> String {
@@ -28,7 +37,12 @@ pub fn join_path(parts: Vec<String>) -> String {
         if out.is_empty() {
             out = piece;
         } else if piece.starts_with("/") {
-            out = piece;
+            if has_drive(out.clone()) {
+                let drive = out.chars()[0].to_string() + ":";
+                out = drive + piece;
+            } else {
+                out = piece;
+            }
         } else if out.ends_with("/") {
             out = out + piece;
         } else {
@@ -122,7 +136,7 @@ pub fn with_extension(path: String, ext: String) -> String {
 pub fn normalize(path: String) -> String {
     let text = to_slash(path);
     let absolute = text.starts_with("/");
-    let drive = !absolute && has_drive(text.clone());
+    let drive = !absolute && has_drive(text.clone()) && text.contains("/");
     let mut pieces: Vec<String> = Vec::new();
     let mut index = 0;
     for piece in text.split("/") {

@@ -1,0 +1,8 @@
+async fn fail() -> Result<i64, i64> { Err(7) }
+
+async fn main_async() -> i64 {
+    let r = spawn(fail()).await;
+    if r.is_err() { r.unwrap_or(-1) } else { r.unwrap() }
+}
+
+fn main() { print(block_on(main_async())); }

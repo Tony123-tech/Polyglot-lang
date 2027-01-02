@@ -19,7 +19,7 @@ pub fn product(values: Iterator<i64>) -> i64 {
 pub fn count(values: Iterator<i64>) -> i64 {
     let mut n: i64 = 0;
     for value in values {
-        n = n + value - value + 1;
+        if value == 0 { n = n + 1; } else { n = n + 1; }
     }
     n
 }
@@ -437,28 +437,26 @@ pub fn find_min_index(values: Iterator<i64>) -> i64 {
     let mut index: i64 = 0;
     let mut best_index: i64 = 0;
     let mut best: i64 = 0;
-    let mut has: i64 = 0;
-    let mut empty: i64 = 1;
+    let mut found = false;
     for value in values {
-        if has == 0 { best = value; best_index = index; has = 1; empty = 0; }
+        if !found { best = value; best_index = index; found = true; }
         else if value < best { best = value; best_index = index; }
         index = index + 1;
     }
-    if empty == 1 { -1 } else { best_index }
+    if !found { -1 } else { best_index }
 }
 
 pub fn find_max_index(values: Iterator<i64>) -> i64 {
     let mut index: i64 = 0;
     let mut best_index: i64 = 0;
     let mut best: i64 = 0;
-    let mut has: i64 = 0;
-    let mut empty: i64 = 1;
+    let mut found = false;
     for value in values {
-        if has == 0 { best = value; best_index = index; has = 1; empty = 0; }
+        if !found { best = value; best_index = index; found = true; }
         else if value > best { best = value; best_index = index; }
         index = index + 1;
     }
-    if empty == 1 { -1 } else { best_index }
+    if !found { -1 } else { best_index }
 }
 
 pub fn fold_xor(values: Iterator<i64>) -> i64 {
@@ -697,77 +695,67 @@ pub fn enumerate_mul(values: Iterator<i64>) -> Iterator<i64> {
     }
 }
 
-pub fn zip_sum(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+fn collect_pair(first: Iterator<i64>, second: Iterator<i64>) -> Vec<i64> {
     let mut left: Vec<i64> = [];
     for value in first { left.push(value); }
-    let mut right: Vec<i64> = [];
-    for value in second { right.push(value); }
-    let mut limit: i64 = left.len() as i64;
-    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let mut pairs: Vec<i64> = [];
+    let mut i = 0;
+    for value in second {
+        if i < (left.len() as i64) {
+            pairs.push(left[i as usize]);
+            pairs.push(value);
+            i = i + 1;
+        }
+    }
+    pairs
+}
+
+pub fn zip_sum(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
+    let pairs = collect_pair(first, second);
     let mut i: i64 = 0;
-    while i < limit {
-        yield left[i as usize] + right[i as usize];
-        i = i + 1;
+    while i + 1 < (pairs.len() as i64) {
+        yield pairs[i as usize] + pairs[(i + 1) as usize];
+        i = i + 2;
     }
 }
 
 pub fn zip_diff(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
-    let mut left: Vec<i64> = [];
-    for value in first { left.push(value); }
-    let mut right: Vec<i64> = [];
-    for value in second { right.push(value); }
-    let mut limit: i64 = left.len() as i64;
-    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let pairs = collect_pair(first, second);
     let mut i: i64 = 0;
-    while i < limit {
-        yield left[i as usize] - right[i as usize];
-        i = i + 1;
+    while i + 1 < (pairs.len() as i64) {
+        yield pairs[i as usize] - pairs[(i + 1) as usize];
+        i = i + 2;
     }
 }
 
 pub fn zip_mul(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
-    let mut left: Vec<i64> = [];
-    for value in first { left.push(value); }
-    let mut right: Vec<i64> = [];
-    for value in second { right.push(value); }
-    let mut limit: i64 = left.len() as i64;
-    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let pairs = collect_pair(first, second);
     let mut i: i64 = 0;
-    while i < limit {
-        yield left[i as usize] * right[i as usize];
-        i = i + 1;
+    while i + 1 < (pairs.len() as i64) {
+        yield pairs[i as usize] * pairs[(i + 1) as usize];
+        i = i + 2;
     }
 }
 
 pub fn zip_min(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
-    let mut left: Vec<i64> = [];
-    for value in first { left.push(value); }
-    let mut right: Vec<i64> = [];
-    for value in second { right.push(value); }
-    let mut limit: i64 = left.len() as i64;
-    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let pairs = collect_pair(first, second);
     let mut i: i64 = 0;
-    while i < limit {
-        let a = left[i as usize];
-        let b = right[i as usize];
+    while i + 1 < (pairs.len() as i64) {
+        let a = pairs[i as usize];
+        let b = pairs[(i + 1) as usize];
         if a < b { yield a; } else { yield b; }
-        i = i + 1;
+        i = i + 2;
     }
 }
 
 pub fn zip_max(first: Iterator<i64>, second: Iterator<i64>) -> Iterator<i64> {
-    let mut left: Vec<i64> = [];
-    for value in first { left.push(value); }
-    let mut right: Vec<i64> = [];
-    for value in second { right.push(value); }
-    let mut limit: i64 = left.len() as i64;
-    if (right.len() as i64) < limit { limit = right.len() as i64; }
+    let pairs = collect_pair(first, second);
     let mut i: i64 = 0;
-    while i < limit {
-        let a = left[i as usize];
-        let b = right[i as usize];
+    while i + 1 < (pairs.len() as i64) {
+        let a = pairs[i as usize];
+        let b = pairs[(i + 1) as usize];
         if a > b { yield a; } else { yield b; }
-        i = i + 1;
+        i = i + 2;
     }
 }
 

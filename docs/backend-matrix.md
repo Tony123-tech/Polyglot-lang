@@ -47,13 +47,13 @@
 | `let` / 賦值 / 複合賦值 | ✅ | ✅ | 🟡 | ✅ | ✅ | — | docs（c99 唔支援重賦值 owned local） |
 | `if` / `else` / `while` / `loop` / range `for` | ✅ | ✅ | ✅ | ✅ | ✅ | — | docs |
 | `break` / `continue` / 帶標籤 | ✅ | ✅ | 🟡 | ✅ | 🟡 | — | docs（c99 有 labeled-block `break <value>`） |
-| `match`（scalar / enum / 解構 / guard） | ✅ | ✅ | 🟡 | ❌ | 🟡 | — | docs（c99 只做 integer match；zig 未降階；wasm 只做 scalar） |
+| `match`（scalar / enum / 解構 / guard） | ✅ | ✅ | 🟡 | ✅ | 🟡 | — | docs（c99 只做 integer match；zig 已降階；wasm 只做 scalar） |
 | `struct` 宣告 / 字面量 / 欄位存取 | ✅ | ✅ | ✅ | ✅ | 🟡 | — | docs（zig 只有宣告＋欄位存取，冇建構；wasm 靠編譯期特化） |
-| `enum` 與 payload 變體 | ✅ | ✅ | 🟡 | ❌ | 🟡 | — | docs（c99 限 unit/scalar/String/`Vec<i64>`） |
+| `enum` 與 payload 變體 | ✅ | ✅ | 🟡 | ✅ | 🟡 | — | docs（c99 限 unit/scalar/String/`Vec<i64>`；zig 已降階） |
 | 泛型 ＋ 單態化（`max<T>` → `max_i64`） | ✅ | ✅ | ✅ | ❌ | 🟡 | — | docs（shared monomorph pass；wasm 係編譯期特化） |
 | 閉包（捕獲） | ✅ | ✅ | 🟡 | ❌ | ❌ | — | docs（c99 只捕獲 scalar；`String`/`Vec`/struct 捕獲未降階） |
 | 立即呼叫閉包 `(|x| ...)(1)` | ✅ | ✅ | ❌ | ❌ | ❌ | — | docs |
-| `impl` 方法 | ✅ | ✅ | 🟡 | ❌ | ❌ | — | docs／需驗 |
+| `impl` 方法 | ✅ | ✅ | 🟡 | ✅ | ❌ | — | docs／需驗（zig 已降階） |
 | trait、`dyn Trait`、vtable、`Box<dyn A+B>` | ✅ | ✅ | ✅ | 🟡 | ❌ | — | spec 10.252（c99/zig 有合併 vtable） |
 | 屬性 `#[terminates]` / `#[repr]` / `#[unchecked]` | ✅ | ✅ | ✅ | ✅ | ❌ | — | docs |
 | 借用／生命週期參數 `&T` / `&mut T` | ✅ | ✅ | 🟡 | ❌ | ❌ | — | docs（c99 支援 scalar 借用＋`&mut Vec`） |
@@ -66,11 +66,11 @@
 | 整數 i8…u128 / isize / usize | ✅ | ✅ | 🟡 | ✅ | 🟡 | — | docs（c99 主打 i64/f64/bool；zig 任意 `uN`/`iN`；wasm i64） |
 | `f32` / `f64` | ✅ | ✅ | 🟡 | ✅ | ❌ | — | docs（wasm 浮點未降階） |
 | `bool` / `char` | ✅ | ✅ | ✅ | ✅ | ✅ | — | docs |
-| `String` | ✅ | ✅ | 🟡 | ❌ | 🟡 | — | docs（c99 冇 `+` 串接；wasm 只有 len/`+`/`==`） |
-| `Vec<T>` | ✅ | ✅ | 🟡 | ❌ | ❌ | — | docs（c99 只本地 scalar 元素；wasm 邊界唔支援動態） |
+| `String` | ✅ | ✅ | 🟡 | ✅ | 🟡 | — | docs（c99 冇 `+` 串接；zig 已支援 concat/compare；wasm 只有 len/`+`/`==`） |
+| `Vec<T>` | ✅ | ✅ | 🟡 | ✅ | ❌ | — | docs（c99 只本地 scalar 元素；zig 已降階；wasm 邊界唔支援動態） |
 | `HashMap` / `BTreeMap` / `HashSet` / `BTreeSet` | ✅ | ✅ | 🟡 | ❌ | ❌ | — | `test:matrix`（c99 只做 `HashMap<String,i64>`／`HashSet<i64 or String>` 六個方法；BTree、entry、迭代見 EX-064） |
 | `VecDeque` / `LinkedList` / `BinaryHeap` / `FrozenSet` / `BitSet` | ✅ | ✅ | ❌ | ❌ | ❌ | — | 需驗（Batch A/B 新增，未對齊） |
-| `Option<T>` | ✅ | ✅ | 🟡 | ❌ | 🟡 | — | docs（c99 限 scalar/String/`Vec<i64>`） |
+| `Option<T>` | ✅ | ✅ | 🟡 | ✅ | 🟡 | — | docs（c99 限 scalar/String/`Vec<i64>`；zig 已降階） |
 | `Result<T, E>` | ✅ | ✅ | 🟡 | 🟡 | ❌ | — | docs（c99 同上；zig 只有 `PillarError!T`） |
 | `Box<T>` / `Box<dyn T>` | ✅ | ❌ | ❌ | ❌ | ❌ | — | spec 10.103（native 冇 `Box<T>`） |
 | tuple / array `[T; N]` | ✅ | ✅ | 🟡 | ❌ | ❌ | — | 需驗 |

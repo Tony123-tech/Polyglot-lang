@@ -284,7 +284,7 @@ class RollbackJournal:
                 commits=commits,
                 pending=pending,
             )
-        except Exception:  # noqa: S110 - telemetry must never break commit
+        except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never break commit
             pass
         return generation
 
@@ -308,7 +308,7 @@ class RollbackJournal:
                     rollbacks=rollbacks,
                     pending=pending,
                 )
-            except Exception:  # noqa: S110 - telemetry is diagnostic-only
+            except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry is diagnostic-only
                 pass
             return 0
         (
@@ -331,7 +331,7 @@ class RollbackJournal:
                 restored_programs=restored_programs,
                 undo_calls=undo_calls,
             )
-        except Exception:  # noqa: S110 - telemetry must never break rollback
+        except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - telemetry must never break rollback
             pass
         if undo_errors:
             raise HotpatchError(

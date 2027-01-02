@@ -44,6 +44,59 @@ CAPABILITIES = {
     "closures": "no lowering (explicit hole)",
 }
 
+_SLEEP_HELPER = """extern fn usleep(usec: u32) c_int;
+
+fn _pl_sleep_ms(ms: i64) void {
+    if (ms < 0) return;
+    _ = usleep(@intCast(ms * 1000));
+}
+
+"""
+
+_TASK_HELPER = """fn _PlTask(comptime T: type) type {
+    return struct {
+        value: T = undefined,
+        done: bool = false,
+        ctx: *anyopaque,
+        run: *const fn (*anyopaque, *T) void,
+        fn join(task: *@This()) T {
+            if (!task.done) {
+                task.run(task.ctx, &task.value);
+                task.done = true;
+                task.ctx = undefined;
+            }
+            return task.value;
+        }
+    };
+}
+
+fn _pl_task_join(comptime T: type, task: *_PlTask(T)) T {
+    return task.join();
+}
+
+const _PlPendingTask = struct {
+    task: *anyopaque,
+    join: *const fn (*anyopaque) void,
+};
+var _pl_pending_tasks: [256]_PlPendingTask = undefined;
+var _pl_pending_count: usize = 0;
+
+fn _pl_pending_add(task: *anyopaque, join: *const fn (*anyopaque) void) void {
+    if (_pl_pending_count >= _pl_pending_tasks.len) return;
+    _pl_pending_tasks[_pl_pending_count] = .{ .task = task, .join = join };
+    _pl_pending_count += 1;
+}
+
+fn _pl_drain() void {
+    var index: usize = 0;
+    while (index < _pl_pending_count) : (index += 1) {
+        _pl_pending_tasks[index].join(_pl_pending_tasks[index].task);
+    }
+    _pl_pending_count = 0;
+}
+
+"""
+
 _PRELUDE = """const std = @import("std");
 
 // `write(2)` by hand, not `std.c.write`: the libc declaration is the same
@@ -336,6 +389,10 @@ class ZigLane(Lane):
         self.impls: dict[str, list[irl.IFn]] = {}
         self.ret_ty: Ty | None = None
         self.temps = 0
+        self.uses_sleep_ms = False
+        self.uses_tasks = False
+        self.task_defs: list[str] = []
+        self.task_seq = 0
 
     # -- small utilities -------------------------------------------------
 
@@ -385,6 +442,15 @@ class ZigLane(Lane):
             if len(ty.args) != 2:
                 raise self.fail("a Result without a value/error pair")
             return f"_Res({self.c_type(ty.args[0], 'Result value')})"
+        if ty.kind == "task":
+            if not ty.args:
+                raise self.fail("a task with no result type")
+            payload = ty.args[0]
+            if payload.kind == "unknown":
+                raise self.fail("no settled type for a task result")
+            if payload.kind == "unit":
+                return "*_PlTask(i64)"
+            return f"*_PlTask({self.c_type(payload, 'task result')})"
         raise self.fail(f"{ty.text} has no Zig spelling in this lane")
 
     def variant_of(self, ty: Ty | None) -> tuple[str, int, str] | None:
@@ -402,14 +468,29 @@ class ZigLane(Lane):
         self.module = module
         self.body = Emitter()
         self.out = self.body
-        self.units = unit_scales(module.items)
+        # Flatten `mod` blocks so their items share the same namespace.
+        items: list = []
+
+        def _flatten(xs: object) -> None:
+            for it in xs or ():
+                if isinstance(it, irl.IMod):
+                    _flatten(getattr(it, "items", None))
+                else:
+                    items.append(it)
+
+        _flatten(module.items)
+        self.units = unit_scales(items)
         self.struct_fields = {}
         self.enums = {}
         self.impls = {}
         self.ret_ty = None
         self.temps = 0
+        self.uses_sleep_ms = False
+        self.uses_tasks = False
+        self.task_defs = []
+        self.task_seq = 0
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, irl.IStruct):
                 if item.generics:
                     raise self.fail(
@@ -436,7 +517,7 @@ class ZigLane(Lane):
                 key = self.impl_key(item.ty.ty, item)
                 self.impls.setdefault(key, []).extend(item.methods)
 
-        for item in module.items:
+        for item in items:
             if isinstance(item, (irl.IStruct, irl.IEnum)):
                 continue
             if isinstance(item, irl.IFn):
@@ -468,6 +549,13 @@ class ZigLane(Lane):
             _PRELUDE,
             "",
         ]
+        if self.uses_sleep_ms:
+            parts.append(_SLEEP_HELPER)
+        if self.uses_tasks:
+            parts.append(_TASK_HELPER)
+        if self.task_defs:
+            parts.append("\n".join(self.task_defs))
+            parts.append("")
         declarations = self.declarations()
         if declarations:
             parts.append(declarations)
@@ -528,7 +616,25 @@ class ZigLane(Lane):
 
     # -- functions -------------------------------------------------------
 
+    def _contains_yield(self, node: object) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, irl.EYield) or isinstance(node, irl.EYieldFrom):
+            return True
+        if isinstance(node, (list, tuple)):
+            return any(self._contains_yield(x) for x in node)
+        if hasattr(node, "__dataclass_fields__"):
+            for field_name in node.__dataclass_fields__:
+                if self._contains_yield(getattr(node, field_name)):
+                    return True
+        return False
+
     def function(self, fn: irl.IFn) -> None:
+        if getattr(fn, "is_async", False) and self._contains_yield(fn.body):
+            raise self.fail(
+                "async generators need a suspended frame, which this lane does not model",
+                fn,
+            )
         if fn.body is None:
             raise self.fail("a bodyless declaration is a foreign import", fn)
         name = "pl_main" if fn.name == "main" else fn.name
@@ -922,6 +1028,17 @@ class ZigLane(Lane):
                 "a generator needs a suspended frame, which this lane does not model",
                 expr,
             )
+        if kind is irl.EAwait:
+            inner_ty = expr.expr.ty if expr.expr is not None else None
+            if inner_ty is not None and inner_ty.kind == "task" and inner_ty.args:
+                payload = inner_ty.args[0]
+                inner = self.expr(expr.expr)
+                if payload.kind == "unit":
+                    return f"blk: {{ _ = _pl_task_join(i64, {inner}); }}"
+                return f"_pl_task_join({self.c_type(payload, 'task result')}, {inner})"
+            # In this lane's synchronous subset an await just evaluates the
+            # inner future, which has already run to completion.
+            return self.expr(expr.expr)
         raise self.fail("this expression has no Zig form in this lane", expr)
 
     def string_literal(self, text: str) -> str:
@@ -1040,9 +1157,120 @@ class ZigLane(Lane):
             if kind == "f64":
                 return f"@as(f64, {value})"
             return f"@as(f64, @floatFromInt({value}))"
+        if name == "block_on":
+            if len(expr.args) != 1:
+                raise self.fail("`block_on` takes one future", expr)
+            self.uses_tasks = True
+            ty = expr.ty if (expr.ty is not None and expr.ty.is_known) else None
+            if ty is None:
+                ty = expr.args[0].ty
+            if ty is None or not ty.is_known:
+                raise self.fail("`block_on` result type was not settled", expr)
+            inner = self.expr(expr.args[0])
+            if ty.kind == "unit":
+                return f"blk: {{ {inner}; _pl_drain(); }}"
+            label = self.temp("blk")
+            temp = self.temp("b")
+            return (
+                f"{label}: {{ const {temp}: {self.c_type(ty, 'block_on value')} = {inner}; "
+                f"_pl_drain(); break :{label} {temp}; }}"
+            )
+        if name == "sleep_ms":
+            if len(expr.args) != 1:
+                raise self.fail("`sleep_ms` takes one duration", expr)
+            self.uses_sleep_ms = True
+            return f"_pl_sleep_ms({self.expr(expr.args[0])})"
+        if name == "timeout":
+            if len(expr.args) != 2:
+                raise self.fail("`timeout` takes a duration and a future", expr)
+            ty = expr.ty
+            if ty is None or ty.kind != "result" or not ty.args:
+                raise self.fail("`timeout` result type was not settled", expr)
+            return (
+                f"_pl_ok({self.c_type(ty.args[0], 'timeout value')}, "
+                f"{self.expr(expr.args[1])})"
+            )
+        if name == "spawn":
+            return self.spawn_handle(expr)
         callee = "pl_main" if name == "main" else self.expr(expr.callee)
         args = ", ".join(self.expr(arg) for arg in expr.args)
         return f"{callee}({args})"
+
+    def spawn_handle(self, expr: irl.ECall) -> str:
+        """A lazy task handle. The child runs on its first await or drain."""
+        self.uses_tasks = True
+        if len(expr.args) != 1:
+            raise self.fail("`spawn` takes one future", expr)
+        future = expr.args[0]
+        if not isinstance(future, irl.ECall):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        callee = future.callee
+        if not isinstance(callee, irl.EVar):
+            raise self.fail("`spawn` needs a call to a named function in this lane", expr)
+        func = "pl_main" if callee.name == "main" else callee.name
+        result_ty = expr.ty
+        if result_ty is None or result_ty.kind != "task" or not result_ty.args:
+            raise self.fail("`spawn` result type was not settled", expr)
+        payload = result_ty.args[0]
+        if payload.kind == "unknown":
+            raise self.fail("no settled type for a task result", expr)
+        if payload.kind == "unit":
+            storage = "i64"
+        else:
+            storage = self.c_type(payload, "task result")
+        self.task_seq += 1
+        seq = self.task_seq
+        fields: list[str] = []
+        assigns: list[str] = []
+        for index, arg in enumerate(future.args):
+            arg_ty = arg.ty or Ty("unknown")
+            arg_storage = self.c_type(arg_ty, f"spawn argument {index}")
+            fields.append(f"_{index}: {arg_storage},")
+            assigns.append(f"ctx._{index} = {self.value(arg, arg_ty)};")
+        if fields:
+            ctx_decl = (
+                f"const _PlCtx_{seq} = struct {{ " + " ".join(fields) + " };"
+            )
+        else:
+            ctx_decl = f"const _PlCtx_{seq} = struct {{ _unit: u8 }};"
+        call_args = ", ".join(
+            f"ctx._{index}" for index in range(len(future.args))
+        )
+        if payload.kind == "unit":
+            run_body = f"    {func}({call_args});\n    out.* = 0;"
+        else:
+            run_body = f"    out.* = {func}({call_args});"
+        runner = (
+            f"fn _PlTaskRun_{seq}(raw: *anyopaque, out: *{storage}) void {{\n"
+            f"    const ctx: *_PlCtx_{seq} = @ptrCast(@alignCast(raw));\n"
+            f"{run_body}\n"
+            "    std.heap.page_allocator.destroy(ctx);\n"
+            "}"
+        )
+        task_type = f"_PlTask({storage})"
+        joiner = (
+            f"fn _PlTaskJoin_{seq}(raw: *anyopaque) void {{\n"
+            f"    const task: *{task_type} = @ptrCast(@alignCast(raw));\n"
+            "    _ = task.join();\n"
+            "}"
+        )
+        self.task_defs.append(ctx_decl + "\n" + runner + "\n" + joiner)
+        label = self.temp("blk")
+        lines = [
+            f"{label}: {{",
+            f"    const ctx = std.heap.page_allocator.create(_PlCtx_{seq}) catch unreachable;",
+        ]
+        lines.extend(f"    {assign}" for assign in assigns)
+        lines.extend(
+            [
+                f"    const task = std.heap.page_allocator.create({task_type}) catch unreachable;",
+                f"    task.* = .{{ .done = false, .ctx = @ptrCast(ctx), .run = _PlTaskRun_{seq} }};",
+                f"    _pl_pending_add(@ptrCast(task), _PlTaskJoin_{seq});",
+                f"    break :{label} task;",
+                "}",
+            ]
+        )
+        return " ".join(lines)
 
     def expr_method(self, expr: irl.EMethod) -> str:
         recv = self.wrap(expr.receiver)
@@ -1074,7 +1302,7 @@ class ZigLane(Lane):
                 return f"@as(i64, @intCast({recv}.len))"
             if name == "to_upper":
                 return f"_pl_upper({recv})"
-            if name in {"trim", "clone", "to_owned"}:
+            if name in {"trim", "clone", "to_owned", "to_string"}:
                 return recv
             if name == "contains":
                 return f"(std.mem.indexOf(u8, {recv}, {args[0]}) != null)"
@@ -1556,7 +1784,7 @@ class ZigLane(Lane):
             return "{c}"
         if ty.kind == "str":
             return "{s}"
-        if ty.kind == "struct":
+        if ty.kind in {"struct", "result"}:
             raise self.fail(f"printing a {ty.text} has no Zig form")
         # A method call carries no settled type through the shared IR, and the
         # C lane prints such a value as an integer; agreeing on `{d}` keeps the
@@ -1574,6 +1802,14 @@ class ZigLane(Lane):
         if args and isinstance(args[0], irl.EStr):
             pieces, specs = split_format_fields(args[0].value)
             conversions = [self.format_for(arg.ty) for arg in args[1:]]
+            # `{:?}` on a str prints it quoted (debug form).
+            for i, (spec, arg) in enumerate(zip(specs, args[1:])):
+                if (
+                    spec == "?"
+                    and arg.ty is not None
+                    and arg.ty.kind == "str"
+                ):
+                    conversions[i] = '"' + conversions[i] + '"'
             if len(conversions) != len(specs):
                 raise self.fail(
                     "a format string whose placeholder count does not match its arguments"
@@ -1582,11 +1818,11 @@ class ZigLane(Lane):
                 if spec == "":
                     continue
                 # `{:?}` on a scalar prints the value, exactly like `{}`; on a
-                # string or a struct it adds structure this lane does not emit.
+                # string it prints the value quoted (debug form).
                 if (
                     spec == "?"
                     and arg.ty is not None
-                    and arg.ty.kind in {"i64", "f64", "bool", "char"}
+                    and arg.ty.kind in {"i64", "f64", "bool", "char", "str"}
                 ):
                     continue
                 raise self.fail(f"the format spec `{{:{spec}}}` has no Zig form")
@@ -1616,7 +1852,69 @@ class ZigLane(Lane):
         name = expr.path.rstrip("!")
         if name in {"println", "print"}:
             return self.printf(expr.args)
+        if name == "select":
+            return self.select_macro(expr)
+        if name == "join":
+            raise self.fail(
+                "`join!` needs a coroutine runtime, which this lane does not model",
+                expr,
+            )
         raise self.fail(f"the `{expr.path}` macro has no Zig form", expr)
+
+    def select_macro(self, expr: irl.EMacro) -> str:
+        """The first arm runs; later arms stay unstarted (lazy task model)."""
+        if expr.select_error:
+            raise self.fail(expr.select_error, expr)
+        arms = expr.select_arms
+        if not arms:
+            raise self.fail("`select!` needs at least one arm", expr)
+        result_ty = expr.ty
+        if result_ty is None or not result_ty.is_known:
+            raise self.fail("`select!` result type was not settled", expr)
+        binding, future, handler = arms[0]
+        if any(binding in scope for scope in self.scopes):
+            raise self.fail(
+                f"a select arm binding `{binding}` that shadows an outer one", expr
+            )
+        future_ty = future.ty or Ty("unknown")
+        payload = (
+            future_ty.args[0]
+            if future_ty.kind == "task" and future_ty.args
+            else future_ty
+        )
+        if payload.kind == "unknown":
+            raise self.fail("`select!` arm future type was not settled", expr)
+        future_code = self.expr(future)
+        if future_ty.kind == "task":
+            self.uses_tasks = True
+            if payload.kind == "unit":
+                label = self.temp("blk")
+                future_code = (
+                    f"{label}: {{ _ = _pl_task_join(i64, {future_code}); "
+                    f"break :{label} {{}}; }}"
+                )
+            else:
+                future_code = (
+                    f"_pl_task_join({self.c_type(payload, 'select future value')}, "
+                    f"{future_code})"
+                )
+        if payload.kind == "unit":
+            future_stmt = f"_ = {future_code};"
+        else:
+            storage = self.c_type(payload, "select future value")
+            future_stmt = f"const {binding}: {storage} = {future_code};"
+        label = self.temp("blk")
+        self.scopes.append({binding})
+        try:
+            if result_ty.kind == "unit":
+                handler_code = self.expr(handler)
+                return (
+                    f"({label}: {{ {future_stmt} {handler_code}; }})"
+                )
+            handler_code = self.value(handler, result_ty)
+        finally:
+            self.scopes.pop()
+        return f"({label}: {{ {future_stmt} break :{label} {handler_code}; }})"
 
     def expr_cast(self, expr: irl.ECast) -> str:
         target = expr.target.ty
@@ -1646,18 +1944,27 @@ class ZigLane(Lane):
 
     def expr_try(self, expr: irl.ETryOp) -> str:
         inner = expr.expr.ty
-        if inner is None or inner.kind != "result":
-            raise self.fail("`?` on a value that is not a Result", expr)
+        if inner is None or inner.kind not in {"result", "opt"}:
+            raise self.fail("`?` on a value that is not a Result or Option", expr)
         ret = self.ret_ty
-        if ret is None or ret.kind != "result":
-            raise self.fail("`?` in a function whose return is not a Result", expr)
+        if ret is None or ret.kind != inner.kind:
+            raise self.fail(
+                "`?` in a function whose return is not a " + inner.kind.capitalize(),
+                expr,
+            )
         storage = self.temp("q")
         label = self.temp("blk")
-        value = self.c_type(inner.args[0], "Result value")
+        if inner.kind == "result":
+            value = self.c_type(inner.args[0], "Result value")
+            return (
+                f"{label}: {{ const {storage} = {self.expr(expr.expr)}; "
+                f"if (!{storage}.ok) return _pl_err({value}, {storage}.code); "
+                f"break :{label} {storage}.value; }}"
+            )
         return (
             f"{label}: {{ const {storage} = {self.expr(expr.expr)}; "
-            f"if (!{storage}.ok) return _pl_err({value}, {storage}.code); "
-            f"break :{label} {storage}.value; }}"
+            f"if ({storage} == null) return null; "
+            f"break :{label} {storage}.?; }}"
         )
 
 

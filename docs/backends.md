@@ -235,6 +235,12 @@ concatenates, `==`/`!=` compare bytes), `print`/`println` for every supported
 type, `if`/`while`/`match` on scalars, compile-time struct/vector/enum
 specialization through the aggregate lowerer, and a zero-argument `main`.
 
+Lane status: the WASM backend is experimental and outside the Python/native
+parity contract. Match arm guards (`pattern if cond`) are not supported and are
+reported as `WasmUnsupportedError` (E013-class), consistent with the other
+unsupported aggregate constructs. Guarded matches must be rewritten as nested
+`if` expressions or handled in a supported lane.
+
 The module owns one linear memory and exports it as `memory`. The ABI is fixed:
 
 | Region | Layout |
@@ -399,6 +405,13 @@ developer tool, not a sandbox.
   not covered by the Python/native parity contract. `#[parallel]` splits only a
   direct range `for` into up to 16 worker threads with no ordering/reduction
   guarantees; nested loops run serially.
+- Match patterns: Python and native share the full pattern set (or, range,
+  rest, binding `@`, nested tuple/slice/struct, guards). C99 supports integer,
+  struct, enum, `Option`/`Result`, or, range, binding `@`, and guarded arms
+  with a fallback arm; slice and tuple match patterns raise an explicit
+  `C99UnsupportedError`. Zig supports integer, range, or, binding `@`, struct,
+  tuple, slice, `Option`/`Result`, and guarded arms, with a trailing
+  `@panic("no match")` for non-exhaustive matches.
 - SIMD is limited to `SimdN<T>` and `splat`/`load`/`store`/`reduce_*` builtins
   (no masking, gather/scatter, or general vector type inference).
 - The lock-order proof accepts an explicit finite set of acquisition edges;

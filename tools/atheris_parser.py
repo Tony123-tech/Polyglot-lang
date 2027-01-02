@@ -31,14 +31,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    from compiler.core.lexer import lex
-    from compiler.core.parser import parse
+    from compiler.core.lexer import LexError, lex
+    from compiler.core.parser import ParseError, parse
 
     def fuzz(data: bytes) -> None:
         text = data.decode("utf-8", errors="replace")
         try:
             parse(lex(text))
-        except Exception:
+        except (LexError, ParseError, ValueError, TypeError, OSError, UnicodeError, SyntaxError):
             return
 
     atheris.Setup([sys.argv[0], *(argv or sys.argv[1:])], fuzz)

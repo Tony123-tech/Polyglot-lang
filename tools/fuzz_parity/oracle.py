@@ -8,6 +8,10 @@ Separates:
 
 from __future__ import annotations
 
+import re
+
+_E_CODE_RE = re.compile(r"E\d{3}")
+
 from dataclasses import dataclass
 from typing import Any
 
@@ -133,14 +137,10 @@ def classify(
 def _has_diagnostic_code(detail: str) -> bool:
     """True when *detail* contains an E-nnn diagnostic code."""
     # Look for ``E"" followed by exactly 3 digits
-    import re
-
-    return bool(re.search(r"E\d{3}", detail))
+    return bool(_E_CODE_RE.search(detail))
 
 
 def _extract_diagnostic_code(detail: str) -> str | None:
     r"""Return the first ``E""\d{3}`` found in *detail*, or None."""
-    import re
-
-    m = re.search(r"E\d{3}", detail)
+    m = _E_CODE_RE.search(detail)
     return m.group(0) if m else None

@@ -18,6 +18,8 @@
 - New CLI helpers: `init`, `clean`, `shell-completions`, `man`, `self-update`
   and `version`.
 - Generated stdlib docs under `docs/stdlib/` and per-code error docs.
+- 100 new stdlib helpers across `math`, `str_utils`, and `algo` (numeric,
+  string, sequence, bitwise, trig, conversion). Documented in `docs/stdlib.md`.
 - More docs, release workflows, SBOM and signing workflow steps.
 
 The fuzzer measures and reaches more, and costs less per case:

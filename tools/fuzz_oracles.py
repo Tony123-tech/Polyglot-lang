@@ -55,6 +55,9 @@ import tempfile
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from compiler.core.lexer import LexError
+from compiler.core.parser import ParseError
 from typing import Any
 
 from backends.errors import TranslateError
@@ -470,7 +473,7 @@ def _program_is_illegal(program: object) -> bool:
         # reports a non-`mut` assignment. If it refuses the program, the lane
         # refusing it is agreement between two backends, not a gap in one.
         Translator(strict_names=True).translate_program(program)
-    except Exception:  # any refusal means the program is not legal
+    except (LexError, ParseError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError, UnicodeError, SyntaxError):  # any refusal means the program is not legal
         return True
     return False
 

@@ -253,7 +253,7 @@ class ReplSession:
         """True when ``line`` parses as a top-level item, not a statement."""
         try:
             program = parse(lex(line + "\n"))
-        except Exception:
+        except (LexError, ParseError):
             return False
         return bool(program.items)
 
@@ -317,17 +317,17 @@ class ReplSession:
                 if hasattr(error, attr):
                     try:
                         setattr(error, attr, 1)
-                    except Exception:  # noqa: S110 - a read-only error class is not a load failure
+                    except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - a read-only error class is not a load failure
                         pass
             if hasattr(error, "source_line_text"):
                 try:
                     error.source_line_text = typed
-                except Exception:  # noqa: S110 - a read-only error class is not a load failure
+                except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - a read-only error class is not a load failure
                     pass
             if hasattr(error, "col") and isinstance(error.col, int):
                 try:
                     error.col = max(1, error.col)
-                except Exception:  # noqa: S110 - a read-only error class is not a load failure
+                except (RuntimeError, OSError, ValueError, TypeError):  # noqa: S110 - a read-only error class is not a load failure
                     pass
 
     def _native_report(self, error: BaseException) -> None:

@@ -1,0 +1,12 @@
+async fn noise() -> i64 {
+    print("noise");
+    3
+}
+
+async fn main_async() -> i64 {
+    let h = spawn(noise());
+    print("main");
+    1
+}
+
+fn main() { print(block_on(main_async())); }

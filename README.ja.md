@@ -1,4 +1,4 @@
-<!-- md-i18n-meta: source=README.md lang=ja sha=e5810137a899 -->
+<!-- md-i18n-meta: source=README.md lang=ja sha=15061f0b4a02 -->
 # polyglot-lang
 
 <!-- md-i18n-switcher: begin -->
@@ -13,6 +13,10 @@
 **小さく型付きで、メモリ検査のあるライブラリを 1 つ書く——そして今使っている
 runtime から呼ぶ。Python、C99、Zig は外へ出る扉であって、移住先ではありません。
 Rust ツールチェーンも `Cargo.toml` もビルド手順も要りません。**
+
+## スター履歴
+
+[![Star History Chart](https://api.star-history.com/chart?repos=tony123-tech/polyglot-lang&type=date&legend=top-left)](https://www.star-history.com/?repos=tony123-tech%2Fpolyglot-lang&type=date&legend=top-left)
 
 ## クイックスタート
 

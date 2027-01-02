@@ -344,6 +344,12 @@ def _rule_matches(rule: dict[str, Any], verdict: Any) -> bool:
         seen.update(re.findall(r"\bE\d{3}\b", detail))
         if not seen.intersection(codes):
             return False
+    detail_contains = rule.get("detail_contains")
+    if detail_contains is not None:
+        detail = getattr(verdict, "detail", "") or ""
+        needles = detail_contains if isinstance(detail_contains, (list, tuple)) else [detail_contains]
+        if not any(needle in detail for needle in needles):
+            return False
     return True
 
 

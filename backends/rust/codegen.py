@@ -2540,6 +2540,8 @@ class RustCodegen:
         def _convertible(ty) -> bool:
             if isinstance(ty, (TypeRef, TypeSlice, TypeArray)):
                 return _convertible(ty.inner)
+            if isinstance(ty, TypeTuple):
+                return all(_convertible(elem) for elem in ty.elems)
             if isinstance(ty, TypeName):
                 if ty.name in {"Vec", "Option", "HashMap", "BTreeMap", "HashSet", "Result"}:
                     return all(_convertible(arg) for arg in (ty.args or []))
@@ -2574,7 +2576,7 @@ class RustCodegen:
                     if not all(_convertible(param.ty) for param in params):
                         self.pyclass_names.discard(target)
                         break
-                    if not _convertible(method.ret):
+                    if method.ret is not None and not _convertible(method.ret):
                         self.pyclass_names.discard(target)
                         break
 
@@ -4711,6 +4713,8 @@ class RustCodegen:
         try:
             for arm in m.arms:
                 self._emit_match_arm(arm)
+            if any(getattr(arm, "guard", None) is not None for arm in m.arms) and not self._has_unguarded_catchall(m.arms):
+                self.emit("_ => panic!(\"non-exhaustive match\"),")
         finally:
             self._match_error_type = previous_match_error
         self.dedent()
@@ -4799,6 +4803,15 @@ class RustCodegen:
             self.emit("}")
         else:
             self.emit(f"{pat}{guard} => {self.expr_to_rust(body)},")
+
+    def _has_unguarded_catchall(self, arms) -> bool:
+        """True when some arm is an irrefutable pattern without a guard."""
+        for arm in arms:
+            if getattr(arm, "guard", None) is not None:
+                continue
+            if isinstance(arm.pattern, (PatWildcard, PatIdent, PatBinding)):
+                return True
+        return False
 
     @staticmethod
     def _err_binding_name(pattern: Pattern) -> str | None:
@@ -5041,6 +5054,8 @@ class RustCodegen:
     def _convertible_at_export(self, ty) -> bool:
         if isinstance(ty, (TypeRef, TypeSlice, TypeArray)):
             return self._convertible_at_export(ty.inner)
+        if isinstance(ty, TypeTuple):
+            return all(self._convertible_at_export(elem) for elem in ty.elems)
         if isinstance(ty, TypeName):
             if ty.name in {"Vec", "Option", "HashMap", "BTreeMap", "HashSet", "Result"}:
                 return all(self._convertible_at_export(a) for a in (ty.args or []))
@@ -5473,6 +5488,23 @@ class RustCodegen:
             printed = self._print_builtin_to_rust(e)
             if printed is not None:
                 return printed
+            if isinstance(e.func, Path) and e.func.segments in (
+                ["std", "cmp", "max"],
+                ["std", "cmp", "min"],
+            ):
+                if len(e.args) != 2:
+                    raise TranslateError(
+                        f"`{'::'.join(e.func.segments)}` needs two arguments",
+                        e.line,
+                        e.col,
+                    )
+                left = self.expr_to_rust(e.args[0])
+                right = self.expr_to_rust(e.args[1])
+                op = ">" if e.func.segments[-1] == "max" else "<"
+                return (
+                    f"({{ let __cmp_a = {left}; let __cmp_b = {right}; "
+                    f"if __cmp_a {op} __cmp_b {{ __cmp_a }} else {{ __cmp_b }} }})"
+                )
             if isinstance(e.func, Ident) and e.func.name == "_fmt" and len(e.args) == 1:
                 # A format-string hole is a value that must render as text; the
                 # python lane expressed it as `_fmt(x)`, and `format!("{}", x)`
@@ -6562,6 +6594,8 @@ class RustCodegen:
             if nested is not None:
                 return f"({nested})"
             scrutinee = self._match_scrutinee(e.scrutinee, e.arms)
+            if any(getattr(arm, "guard", None) is not None for arm in e.arms) and not self._has_unguarded_catchall(e.arms):
+                arms.append("_ => panic!(\"non-exhaustive match\")")
             return f"(match {scrutinee} {{ {', '.join(arms)} }})"
         if isinstance(e, Loop):
             return "/* loop-expr not supported as value */"

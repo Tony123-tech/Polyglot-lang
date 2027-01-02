@@ -232,3 +232,20 @@ def test_a_bool_prints_as_a_word_on_the_c_lane() -> None:
 }
 """
     assert _run_c99(source) == "true false\n"
+
+def test_the_c99_lane_concatenates_strings() -> None:
+    source = """fn main() {
+    let s = "hello" + " " + "world";
+    println!("{}", s);
+    println!("{}", s.len());
+}
+"""
+    assert _run_c99(source) == "hello world\n11\n"
+
+def test_the_c99_lane_format_spec_subset() -> None:
+    source = """fn main() {
+    println!("{} {:>5} {:05} {:x} {:#x}", 42, 42, 42, 255, 255);
+    println!("{}", "hi".len());
+}
+"""
+    assert _run_c99(source) == "42    42 00042 ff 0xff\n2\n"

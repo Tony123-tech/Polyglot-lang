@@ -165,6 +165,7 @@ An entry number is an identifier, not an ordinal. An entry that has shipped neve
 - **4.2** Match exhaustiveness MUST produce a diagnostic for a known `Option` or `Result` scrutinee that is missing a `None` or `Err` arm. Exhaustiveness analysis for other types is Deferred.
   - **4.2.1** The diagnostic MUST include the scrutinee type and the missing variant(s).
   - **4.2.2** The diagnostic severity is Platform-defined: it is a translation-time warning in the Python backend and a compile-time error in the native backend. See 8.9.
+  - **4.2.3** A guarded match arm (`pattern if cond`) is never exhaustive on its own, even when its pattern is irrefutable: a match whose arms are all guarded (or whose only covering arm carries a guard) MUST be treated as non-exhaustive unless an unguarded fallback arm exists. A no-match at runtime raises the lane's standard non-exhaustive-match failure (`RuntimeError` in the reference backend, a compile error in native Rust, a trailing `@panic("no match")` in Zig, `WasmUnsupportedError` diagnostic in the experimental WASM lane). The C99 lane refuses a non-exhaustive `match` at code generation with `C99UnsupportedError("non-exhaustive `match`")` rather than emitting a runtime failure, because its match lowering requires a static fallback arm.
 - **4.3** Duplicate bindings and inconsistent bindings across or-pattern alternatives MUST be rejected with a source location.
 - **4.4** Box patterns MUST follow Section 8.3.
 - **4.5** Payload enum slices MUST follow Section 8.4.
@@ -368,6 +369,29 @@ Every row MUST have an entry in Section 8 and a cross-reference in Section 10.
 | `HashSet::new`, `insert`, `contains`, `remove`, `len`, `is_empty`, `iter`                                        | Normative (M3)                          | 7.2.6     |
 | `HashSet::get_mut`                                                                                               | Platform-defined at the Python boundary | 8.10.2    |
 | `HashSet::is_subset`                                                                                             | Normative                               | 8.23.10   |
+
+### 7.2.9 Basic builtin surface
+
+The language does not expose Python's free builtin namespace as a second set of untyped globals. Basic operations are provided by typed module functions exported through `std:prelude`, by methods, or by language syntax:
+
+| Operation | Surface and decision |
+| --- | --- |
+| `abs`, `min`, `max`, `clamp` | `std:math` provides `abs_i64`, `abs_f64`, `min_i64`, `max_i64`, `clamp_i64`, `min_f64`, `max_f64`, `clamp_f64`, all available through `std:prelude`. `std::cmp::max` and `std::cmp::min` are the two-value comparison forms and MUST agree on the reference, C99 and native backends (8.24.8). Free-standing `abs`, `min`, `max` and `clamp` are not added. |
+| `sum`, `sorted`, `reversed` | `std:algo` provides `sum`, `sort`, `reverse_values` and `is_sorted` through `std:prelude`. `std:iter` provides iterator consumers and stays opt-in. Free-standing `sorted` and `reversed` are not added; use `sort` or `reverse_values` and the receiver methods. |
+| `any`, `all`, `map`, `filter`, `enumerate`, `zip` | No free Python function is added. Adapter and predicate methods follow the method surface; typed iterator helpers in `std:iter` stay module-only. |
+| `round` | The receiver method `.round()` is the supported spelling on the reference, native and C99 backends; no free `round` is added. |
+| `len`, `range`, `str`, `int`, `float`, `bool` | `len` is a method; `range` is Rust range syntax in loop and slice positions; `str` uses `fmt::to_string` or format strings; `int` and `float` use the conversion rules of 2.4.16-2.4.17; no free `bool` alias is added. |
+| `type_of`, `type_name` | Intentionally unsupported: the language has no runtime type-reflection model and this specification does not define one. Calls remain `E003` unknown function. |
+| `print` | `print` and `println!` remain the global output builtins (8.27). |
+
+`std:iter` and `std:num` stay opt-in and are not included by `std:prelude`. Flat `include!` name resolution has no overload disambiguation, so adding `std:iter` would shadow `std:algo::sum` (and duplicate `abs_i64`, `count_even` and `sum_squares`), changing a call such as `sum(vec![...])` from a `Vec` to an `Iterator`; `std:num` only forwards to `std:math`, which is already in the prelude. `input()` and `open()` are outside this surface because they need separate host and I/O semantics.
+
+The reference Python backend and shared Python lane can still accept an undeclared Python builtin when the front end does not type it; this is a pre-existing reference-lane divergence, not part of the language surface. Other lanes MUST refuse an unsupported name with the existing unknown-function or unsupported-construct diagnostic rather than inventing Python-only behaviour.
+
+**Acceptance criteria**
+
+- `tests/test_stdlib_builtins.py` covers prelude availability, numeric cases, empty collections, ordering, rounding and clamping boundaries, iterator/enumerate/zip cases, and a cross-lane `std::cmp` golden case.
+- Native `std::cmp::max` and `std::cmp::min` lower to comparisons and agree with the reference and C99 backends.
 
 ## 8. Platform Differences
 

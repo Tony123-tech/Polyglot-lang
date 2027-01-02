@@ -1,0 +1,183 @@
+"""Focused tests for the newly added stdlib helpers (math, str_utils, algo)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.test_stdlib import _extra_module_ns
+
+
+def _ns(tmp_path: Path, module: str):
+    return _extra_module_ns(tmp_path, module)
+
+
+# --- math new helpers ---
+def test_math_new_helpers_edge(tmp_path: Path):
+    ns = _ns(tmp_path, "math")
+    assert ns["min3_i64"](1, 2, 3) == 1
+    assert ns["min3_i64"](-5, -1, -9) == -9
+    assert ns["max3_i64"](1, 2, 3) == 3
+    assert ns["clamp_min_i64"](5, 10) == 10
+    assert ns["clamp_max_i64"](5, 3) == 3
+    assert ns["saturating_add_i64"](9223372036854775807, 1) == 9223372036854775807
+    assert ns["saturating_add_i64"](-9223372036854775808, -1) == -9223372036854775808
+    assert ns["saturating_sub_i64"](-9223372036854775808, 1) == -9223372036854775808
+    assert ns["gcd3"](12, 18, 24) == 6
+    assert ns["lcm3"](2, 3, 4) == 12
+    assert ns["pow_i64"](2, 10) == 1024
+    assert ns["pow_i64"](2, 0) == 1
+    assert ns["pow_i64"](2, -1) == 0
+    assert ns["ceil_f64"](1.2) == 2.0
+    assert ns["ceil_f64"](-1.2) == -1.0
+    assert ns["floor_f64"](1.9) == 1.0
+    assert ns["floor_f64"](-1.9) == -2.0
+    assert ns["round_f64"](1.4) == 1.0
+    assert ns["round_f64"](1.6) == 2.0
+    assert ns["trunc_f64"](1.9) == 1.0
+    assert ns["trunc_f64"](-1.9) == -1.0
+    assert abs(ns["hypot_f64"](3.0, 4.0) - 5.0) < 1e-9
+    assert ns["is_negative"](-1) is True
+    assert ns["is_negative"](0) is False
+    assert ns["is_positive"](2) is True
+    assert ns["sign_f64"](-3.0) == -1.0
+    assert ns["sign_f64"](0.0) == 0.0
+    assert ns["bit_count_i64"](7) == 3
+    assert ns["bit_count_i64"](0) == 0
+    assert ns["trailing_zeros_i64"](8) == 3
+    assert ns["trailing_zeros_i64"](0) == 64
+    assert ns["leading_zeros_i64"](1) == 63
+    assert ns["leading_zeros_i64"](0) == 64
+    assert abs(ns["ln_f64"](1.0)) < 1e-9
+    assert abs(ns["log10_f64"](100.0) - 2.0) < 1e-9
+    assert abs(ns["log2_f64"](8.0) - 3.0) < 1e-9
+    assert abs(ns["pow_f64"](2.0, 3.0) - 8.0) < 1e-9
+    assert abs(ns["sin_f64"](0.0)) < 1e-9
+    assert abs(ns["cos_f64"](0.0) - 1.0) < 1e-9
+    assert abs(ns["tan_f64"](0.0)) < 1e-9
+    assert ns["min_f643"](1.0, 2.0, 3.0) == 1.0
+    assert ns["max_f643"](1.0, 2.0, 3.0) == 3.0
+    assert abs(ns["cbrt_f64"](8.0) - 2.0) < 1e-6
+    assert ns["is_finite_f64"](1.0) is True
+    assert ns["i64_to_f64"](5) == 5.0
+    assert ns["f64_to_i64"](5.9) == 5
+    assert ns["bool_to_i64"](True) == 1
+    assert ns["i64_to_bool"](0) is False
+    assert ns["i64_to_bool"](3) is True
+    assert ns["is_zero"](0) is True
+    assert ns["is_one"](1) is True
+    assert ns["saturating_mul_i64"](1000000, 1000000) != 0
+
+
+def test_str_utils_new_helpers_edge(tmp_path: Path):
+    ns = _ns(tmp_path, "str_utils")
+    assert ns["remove_suffix"]("hello", "lo") == "hel"
+    assert ns["remove_suffix"]("hello", "x") == "hello"
+    assert ns["ensure_prefix"]("bar", "foo") == "foobar"
+    assert ns["ensure_prefix"]("foobar", "foo") == "foobar"
+    assert ns["ensure_suffix"]("foo", "bar") == "foobar"
+    assert ns["ensure_suffix"]("foobar", "bar") == "foobar"
+    assert ns["collapse_whitespace"]("a   b\tc") == "a b c"
+    assert ns["trim_quotes"]('"hi"') == "hi"
+    assert ns["trim_quotes"]("'hi'") == "hi"
+    assert ns["trim_quotes"]("hi") == "hi"
+    assert ns["title_case"]("hello world") == "Hello World"
+    assert ns["swap_case"]("Ab") == "aB"
+    assert ns["byte_count"]("hi") == 2
+    assert ns["split_lines"]("a\nb") == ["a", "b"]
+    assert ns["normalize_spaces"]("  a  b  ") == "a b"
+    assert ns["is_blank"]("   ") is True
+    assert ns["is_blank"]("x") is False
+    assert ns["ensure_not_empty"]("", "x") == "x"
+    assert ns["ensure_not_empty"]("y", "x") == "y"
+    assert ns["reverse_words"]("a b c") == "c b a"
+    assert ns["to_snake_case"]("HelloWorld") == "hello_world"
+    assert ns["to_upper_snake"]("HelloWorld") == "HELLO_WORLD"
+    assert ns["count_char"]("banana", "a") == 3
+    assert ns["has_upper"]("aB") is True
+    assert ns["has_upper"]("ab") is False
+    assert ns["has_lower"]("aB") is True
+    assert ns["has_lower"]("AB") is False
+    assert ns["has_digit_str"]("a1") is True
+    assert ns["has_digit_str"]("ab") is False
+    assert ns["strip_prefix"]("foobar", "foo") == "bar"
+    assert ns["strip_suffix"]("foobar", "bar") == "foo"
+    assert ns["split_at"]("abcde", 2) == ("ab", "cde")
+    assert ns["repeat_char"]("a", 3) == "aaa"
+    assert ns["is_whitespace_text"]("   ") is True
+    assert ns["is_whitespace_text"]("a ") is False
+    assert ns["count_occurrences_str"]("banana", "an") == 2
+
+
+def test_algo_new_helpers_edge(tmp_path: Path):
+    ns = _ns(tmp_path, "algo")
+    assert ns["all_positive"]([1, 2, 3]) is True
+    assert ns["all_positive"]([1, -2]) is False
+    assert ns["all_positive"]([]) is True
+    assert ns["all_negative"]([-1, -2]) is True
+    assert ns["all_negative"]([1]) is False
+    assert ns["count_positive"]([1, -2, 3]) == 2
+    assert ns["count_negative"]([1, -2, -3]) == 2
+    assert ns["running_min"]([3, 1, 2]) == [3, 1, 1]
+    assert ns["running_sum"]([1, 2, 3]) == [1, 3, 6]
+    assert ns["sort_descending"]([1, 3, 2]) == [3, 2, 1]
+    assert ns["flatten_vecs"]([[1, 2], [3]]) == [1, 2, 3]
+    assert ns["frequencies"]([1, 2, 1]) == [(1, 2), (2, 1)]
+    assert ns["max_pair"]([1, 2], [3, 1]) == [3, 2]
+    assert ns["min_pair"]([1, 2], [3, 1]) == [1, 1]
+    assert ns["count_if_positive_prefix"]([1, 2, -1, 3]) == 2
+    assert ns["range_vec"](0, 5, 1) == [0, 1, 2, 3, 4]
+    assert ns["range_vec"](5, 0, -1) == [5, 4, 3, 2, 1]
+    assert ns["iota"](4) == [0, 1, 2, 3]
+    assert ns["fill_vec"](3, 7) == [7, 7, 7]
+    assert ns["concat_vecs"]([1, 2], [3, 4]) == [1, 2, 3, 4]
+    assert ns["prefix_sum"]([1, 2, 3]) == [1, 3, 6]
+    assert ns["suffix_sum"]([1, 2, 3]) == [6, 5, 3]
+    assert ns["unique_count"]([1, 1, 2]) == 2
+    assert ns["zip_product"]([2, 3], [4, 5]) == [8, 15]
+    assert ns["windows_sum"]([1, 2, 3, 4], 2) == [3, 5, 7]
+    assert ns["chunk"]([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]
+    assert ns["all_equal"]([2, 2, 2]) is True
+    assert ns["all_equal"]([]) is True
+    assert ns["partition"]([5, 1, 4, 2], 3) == ([1, 2], [5, 4])
+
+
+def test_math_bitwise_and_trig_edge(tmp_path: Path):
+    ns = _ns(tmp_path, "math")
+    assert ns["bit_count_i64"](0) == 0
+    assert ns["bit_count_i64"](-1) >= 0
+    assert ns["trailing_zeros_i64"](1) == 0
+    assert ns["leading_zeros_i64"](-1) >= 0
+    assert ns["saturating_mul_i64"](0, 5) == 0
+    assert ns["min_f643"](1.0, 2.0, 0.5) == 0.5
+    assert ns["max_f643"](1.0, 2.0, 0.5) == 2.0
+    assert ns["is_finite_f64"](float("nan") if False else 1.0) is True
+
+
+def test_str_utils_unicode_edge(tmp_path: Path):
+    ns = _ns(tmp_path, "str_utils")
+    assert ns["char_count"]("héllo") == 5
+    assert ns["byte_count"]("héllo") >= 5
+    assert ns["is_whitespace_text"]("") is True
+    assert ns["split_at"]("abc", 10) == ("abc", "")
+    assert ns["split_at"]("abc", -5) == ("", "abc")
+    assert ns["trim_quotes"]('""') == ""
+    assert ns["ensure_not_empty"]("", "") == ""
+
+
+def test_algo_edge_empty(tmp_path: Path):
+    ns = _ns(tmp_path, "algo")
+    assert ns["concat_vecs"]([], []) == []
+    assert ns["prefix_sum"]([]) == []
+    assert ns["suffix_sum"]([]) == []
+    assert ns["running_min"]([]) == []
+    assert ns["flatten_vecs"]([]) == []
+    assert ns["max_pair"]([], [1]) == []
+    assert ns["min_pair"]([], [1]) == []
+    assert ns["windows_sum"]([], 2) == []
+    assert ns["chunk"]([], 2) == []
+    assert ns["frequencies"]([]) == []
+    assert ns["sort_descending"]([]) == []
+    assert ns["running_sum"]([]) == []
+

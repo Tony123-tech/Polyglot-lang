@@ -29,7 +29,7 @@
 
 | ID | 項目 | 類 | 現況 | 理由 | 替代／處理 |
 |---|---|---|---|---|---|
-| EX-010 | `String` `+` 串接 | B | 未降階 | 需要 arena 或手動 buffer 管理 | P2 前置：先做 `String` builder |
+| EX-010 | `String` `+` 串接 | B | 已撤銷（c99） | c99 lane 用 `_pl_str_concat`（malloc + memcpy）產生新 buffer | 2026-12-30 tranche |
 | EX-011 | `Vec` 迭代、非 range 迭代器 | B | 未降階 | 迭代器抽象未建模 | P3 |
 | EX-012 | `Vec` 非 scalar／泛型元素 | B | 未降階 | 元素 size 唔定 | P3（配單態化） |
 | EX-013 | struct／enum／`Option`／`Result` 跨 FFI 邊界 | A | 未降階 | C ABI 無統一聚合表示 | 只在本機用，唔 export |
@@ -42,7 +42,7 @@
 | EX-020 | 非識別符解構模式 | B | 未降階 | 模式降階只做 identifier | P3 |
 | EX-021 | 聚合型別或 run-time 初始化的 `const` | A | 未降階 | C 靜態初始化限制 | 改用 `static`＋初始化函式 |
 | EX-022 | `HashMap` / `HashSet` / `BTreeMap` / `BTreeSet` | B | 零實作 | 要自建雜湊表＋排序樹 | P3，獨立 tranche |
-| EX-023 | `?` on an `Option`（`Option` 函式內） | B | `E002` 拒絕 | 只降階 `Result` 的 `?`；`Option` 傳播未建模 | P3；reference 同 python lane 已支援，SPEC 10.223 |
+| EX-023 | `?` on an `Option`（`Option` 函式內） | B | 已撤銷（c99） | c99 lane 現支援 `?` on Option：early-return `_pl_opt_<T>_none()` | 2026-12-30 tranche；zig 已撤銷 EX-034 |
 
 ## 4. Zig（研究後端定位）
 
@@ -52,7 +52,7 @@
 | EX-031 | `String` 在**聚合位置**：`Vec<String>`、`Option<String>`、tuple／struct 欄位 | B | 未降階 | 單獨 `String` 參數／回傳已經可以過 ABI（`[*:0]const u8`）；聚合入面仍然冇切片形狀 | P3（等 `Vec`／`Option` 一齊降階） |
 | EX-032 | 唔在 Python/native parity 契約內 | C | 研究級 | 官方定位係 opt-in 實驗 | 唔要求 parity，只要求矩陣一致 |
 | EX-033 | Zig 專屬 intrinsic（`popcount!`、`bitcast!`、`@packed`、`#[unchecked]` 等） | C | 只此一家 | 反向唔對齊：其他後端冇呢啲 | 永不要求其他後端跟 |
-| EX-034 | `?` on an `Option`（`Option` 函式內） | B | `E002` 拒絕 | 同 EX-023：只降階 `Result` 的 `?` | P3；SPEC 10.223 |
+| EX-034 | `?` on an `Option`（`Option` 函式內） | B | 已撤銷 | zig lane 現支援 `?` on Option：`blk: { const q = expr; if (q == null) return null; break :blk q.?; }` | 2026-12-30 tranche |
 
 ## 5. Native（Rust lane）自身缺口
 
@@ -92,7 +92,7 @@
 
 | ID | 項目 | 類 | 現況 | 理由 | 處理 |
 |---|---|---|---|---|---|
-| EX-063 | zig 對 C ABI 承載唔到嘅函數簽名**靜默略過** | B | 函數憑空消失 | 應該報 `ZigUnsupportedError`，唔應該令任何 export 靜靜消失 | 待修；而家 matrix 會見到「not exported」而報 unsupported，唔會當 agree |
+| EX-063 | zig 對 C ABI 承載唔到嘅函數簽名**靜默略過** | B | 已撤銷 | `_emit_cabi_shims` 對明確 export（abi/no_mangle）改為 raise `ZigUnsupportedError` | 2026-12-30 tranche |
 
 ## 8. 登記流程
 

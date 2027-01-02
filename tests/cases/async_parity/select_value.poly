@@ -1,0 +1,10 @@
+async fn one() -> i64 { 3 }
+
+async fn two() -> i64 { 9 }
+
+async fn main_async() -> i64 {
+    let r = select! { a = one() => a + 1, b = two() => b + 1 };
+    r * 2
+}
+
+fn main() { print(block_on(main_async())); }

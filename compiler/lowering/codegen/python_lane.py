@@ -576,6 +576,110 @@ def _pl_send(gen, value):
         return _pl_NONE
 
 
+import asyncio as _pl_asyncio
+import inspect as _pl_inspect
+
+
+def _pl_block_on(value):
+    """Drive a coroutine to completion on a private event loop."""
+    if not _pl_inspect.iscoroutine(value):
+        return value
+    try:
+        _pl_asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError(
+            "`block_on` cannot run inside an event loop; await the value instead"
+        )
+    loop = _pl_asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(value)
+    finally:
+        loop.close()
+
+
+async def sleep_ms(ms: int):
+    """A language-level timer: `sleep_ms(ms)` is a future."""
+    await _pl_asyncio.sleep(max(0, ms) / 1000.0)
+
+
+def spawn(future):
+    """Put a future on the current loop and hand back its handle."""
+    try:
+        loop = _pl_asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is None:
+        if _pl_inspect.iscoroutine(future):
+            future.close()
+        raise RuntimeError(
+            "`spawn` needs an event loop: call it inside `block_on` or `join!`"
+        ) from None
+    if _pl_inspect.iscoroutine(future):
+        return _pl_asyncio.ensure_future(future, loop=loop)
+    if _pl_inspect.isawaitable(future):
+        return _pl_asyncio.ensure_future(future, loop=loop)
+    raise RuntimeError("`spawn` needs a future, not a settled value")
+
+
+async def timeout(ms, future):
+    """`timeout(ms, future)` bounds how long a frame waits for a future."""
+    if not _pl_inspect.isawaitable(future):
+        raise RuntimeError("`timeout` needs a future, not a settled value")
+    budget = max(0, ms) / 1000.0
+    try:
+        value = await _pl_asyncio.wait_for(future, budget)
+    except _pl_asyncio.TimeoutError:
+        return _pl_err(f"timed out after {max(0, ms)} ms")
+    return _pl_ok(value)
+
+
+async def yield_now():
+    """Give the event loop a chance to resume another frame."""
+    await _pl_asyncio.sleep(0)
+
+
+async def _pl_select(arms):
+    """Wait for the first of several futures and run its handler."""
+    tasks = [_pl_asyncio.ensure_future(pair[0]) for pair in arms]
+    done, _pending = await _pl_asyncio.wait(tasks, return_when=_pl_asyncio.FIRST_COMPLETED)
+    winner = next(index for index, task in enumerate(tasks) if task in done)
+    for index, task in enumerate(tasks):
+        if index != winner:
+            task.cancel()
+    return arms[winner][1](tasks[winner].result())
+
+
+block_on = _pl_block_on
+
+
+def _pl_join(*values):
+    """Run every future to completion on one loop and return their results."""
+    coros = [v for v in values if _pl_inspect.iscoroutine(v)]
+    if not coros:
+        return list(values)
+    if len(coros) != len(values):
+        for extra in coros:
+            extra.close()
+        raise RuntimeError("`join!` needs a future in every position")
+    try:
+        _pl_asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("`join!` cannot run inside an event loop")
+
+    async def gather_all():
+        return list(await _pl_asyncio.gather(*values))
+
+    loop = _pl_asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(gather_all())
+    finally:
+        loop.close()
+
+
 '''
 
 
@@ -681,6 +785,7 @@ class PythonLane(Lane):
             if isinstance(item, irl.IEnum)
         }
         self.impl_methods: dict[str, list[irl.IFn]] = {}
+        self._union_base_emitted = False
         for item in module.items:
             if not isinstance(item, irl.IImpl) or item.ty.ty is None:
                 continue
@@ -755,7 +860,7 @@ class PythonLane(Lane):
             for sub in item.items or []:
                 self.item(sub)
         elif isinstance(item, irl.IUnion):
-            raise self.refuse(item, "a C-style union has no Python representation")
+            self.union(item)
         elif isinstance(item, irl.IUnsupported):
             raise self.refuse(item)
 
@@ -804,6 +909,109 @@ class PythonLane(Lane):
             for method in self.impl_methods.get(item.name, []):
                 self.out.line("")
                 self.function(method, owner=item.name, in_class=True)
+        self.out.blank()
+
+    def _emit_union_base(self) -> None:
+        lines = [
+            "import struct as _pl_struct",
+            "class _UnionBase:",
+            '    """Byte storage for a C-style union (SPEC 8.23.14)."""',
+            "    __slots__ = (\"_buf\",)",
+            "    _KINDS = {}",
+            "    _SIZE = 0",
+            "    def __init__(self, **values):",
+            "        object.__setattr__(self, \"_buf\", bytearray(type(self)._SIZE))",
+            "        if len(values) != 1:",
+            "            raise TypeError(f\"union {type(self).__name__} needs exactly one field, got {len(values)}\")",
+            "        for name, value in values.items():",
+            "            self._write(name, value)",
+            "    def _write(self, name, value):",
+            "        kind = type(self)._KINDS.get(name)",
+            "        if kind is None:",
+            "            raise TypeError(f\"union {type(self).__name__} has no field {name!r}\")",
+            "        _width, code = _UNION_KINDS[kind]",
+            "        if kind == \"bool\":",
+            "            value = bool(value)",
+            "        packed = _pl_struct.pack(\"<\" + code, value)",
+            "        buf = object.__getattribute__(self, \"_buf\")",
+            "        buf[0:len(packed)] = packed",
+            "    def _read(self, name):",
+            "        kind = type(self)._KINDS.get(name)",
+            "        if kind is None:",
+            "            raise TypeError(f\"union {type(self).__name__} has no field {name!r}\")",
+            "        _width, code = _UNION_KINDS[kind]",
+            "        buf = object.__getattribute__(self, \"_buf\")",
+            "        return _pl_struct.unpack_from(\"<\" + code, buf, 0)[0]",
+            "    def _copy(self):",
+            "        clone = object.__new__(type(self))",
+            "        object.__setattr__(clone, \"_buf\", bytearray(object.__getattribute__(self, \"_buf\")))",
+            "        return clone",
+        ]
+        for line in lines:
+            self.out.line(line)
+        self.out.line("_UNION_KINDS = {")
+        with self.out.indent():
+            for k, v in [
+                ("i8", (1, "b")), ("i16", (2, "h")), ("i32", (4, "i")), ("i64", (8, "q")),
+                ("u8", (1, "B")), ("u16", (2, "H")), ("u32", (4, "I")), ("u64", (8, "Q")),
+                ("usize", (8, "Q")), ("isize", (8, "q")),
+                ("f32", (4, "f")), ("f64", (8, "d")),
+                ("bool", (1, "?")), ("char", (4, "I")),
+            ]:
+                self.out.line(f'{k!r}: {v},')
+        self.out.line("}")
+        self.out.blank()
+
+    def union(self, item: irl.IUnion) -> None:
+        """Emit a buffer-backed class sharing one byte range, like the translator."""
+        if not self._union_base_emitted:
+            self._emit_union_base()
+            self._union_base_emitted = True
+        fields = [name for name, _, _ in item.fields]
+        kinds: dict[str, str] = {}
+        widths: list[int] = []
+        _KIND_WIDTHS = {
+            "i8": 1, "i16": 2, "i32": 4, "i64": 8,
+            "u8": 1, "u16": 2, "u32": 4, "u64": 8,
+            "usize": 8, "isize": 8,
+            "f32": 4, "f64": 8,
+            "bool": 1,
+            "char": 4,
+        }
+        for name, ty_text, _pub in item.fields:
+            kind = (ty_text.text or "").strip()
+            # Normalise spelling: i8 stays i8; unannotated defaults to i64.
+            if kind not in _KIND_WIDTHS:
+                # Try the resolved Ty kind as a fallback (primitives store as i64).
+                ty = getattr(ty_text, "ty", None)
+                if ty is not None and getattr(ty, "kind", "") in _KIND_WIDTHS:
+                    kind = ty.kind
+                else:
+                    kind = "i64"
+            if kind not in _KIND_WIDTHS:
+                raise self.refuse(
+                    item,
+                    f"field `{name}` is {kind or 'not a scalar'}; a union field must be an integer, float or bool",
+                )
+            kinds[name] = kind
+            widths.append(_KIND_WIDTHS[kind])
+        size = max(widths) if widths else 1
+        self.out.line(f"class {item.name}(_UnionBase):")
+        with self.out.indent():
+            self.out.line('"""A lowered union."""')
+            self.out.line("__slots__ = ()")
+            self.out.line(
+                "_KINDS = {"
+                + ", ".join(f"{name!r}: {kind!r}" for name, kind in kinds.items())
+                + "}"
+            )
+            self.out.line(f"_SIZE = {size}")
+            for name in fields:
+                self.out.line(
+                    f"{name} = property("
+                    f'lambda self: self._read({name!r}), '
+                    f'lambda self, value: self._write({name!r}, value))'
+                )
         self.out.blank()
 
     def enum(self, item: irl.IEnum) -> None:
@@ -868,11 +1076,12 @@ class PythonLane(Lane):
         self.shadow_slot_stack = []
         name = fn.name
         params = [param.name for param in fn.params]
+        keyword = "async def" if getattr(fn, "is_async", False) else "def"
         if owner is not None and not in_class:
             name = f"_pl_m_{owner}_{fn.name}"
-            self.out.line(f"def {name}({', '.join(params)}):")
+            self.out.line(f"{keyword} {name}({', '.join(params)}):")
         else:
-            self.out.line(f"def {name}({', '.join(params)}):")
+            self.out.line(f"{keyword} {name}({', '.join(params)}):")
         self.suspends = False
         with self.out.indent():
             self.out.line("try:")
@@ -880,19 +1089,22 @@ class PythonLane(Lane):
                 if not fn.body.stmts and fn.body.tail is None:
                     # An empty body still needs a statement inside `try:`.
                     self.out.line("pass")
-                self.block_stmts(fn.body, tail=False)
-                if fn.body.tail is not None:
-                    if self.returns_a_value(fn):
-                        ret = fn.ret.ty if fn.ret is not None else None
-                        value = self.exit_wrapped(
-                            self.wrap_to(ret, self.expr(fn.body.tail))
-                        )
-                        self.out.line(f"return {value}")
-                    else:
-                        # A block's last expression without a `;` is its tail.
-                        # In a unit function that tail still runs — a trailing
-                        # `match` prints its arm — so emit it as a statement.
-                        self.stmt_expr(fn.body.tail)
+                # `return` of a value-returning function must be evaluated
+                # before the function's `defer` bodies run (SPEC: compute the
+                # return value first, then run defer).  Emitting it after
+                # `block_stmts` put it outside the defer `try`/`finally`, so
+                # defer mutated the binding before the return read it.  Passing
+                # `tail=True, as_return=True` evaluates it inside the try.
+                self._fn_ret_ty = fn.ret.ty if fn.ret is not None else None
+                self.block_stmts(fn.body, tail=True, as_return=self.returns_a_value(fn))
+                self._fn_ret_ty = None
+                if fn.body.tail is not None and not self.returns_a_value(fn):
+                    # A block's last expression without a `;` is its tail.
+                    # In a unit function that tail still runs — a trailing
+                    # `match` prints its arm — so emit it as a statement.  (For
+                    # value-returning functions the tail is emitted as a
+                    # `return` inside block_stmts above.)
+                    self.stmt_expr(fn.body.tail)
                 if self.is_generator(fn) and not self.suspends:
                     # Declared `Iterator<T>` but never suspends: CPython decides
                     # generator-ness from the compiled body, so `yield from
@@ -923,7 +1135,7 @@ class PythonLane(Lane):
 
     # -- statements -------------------------------------------------------
 
-    def block_stmts(self, block: irl.Block, *, tail: bool = True) -> None:
+    def block_stmts(self, block: irl.Block, *, tail: bool = True, as_return: bool = False) -> None:
         """Emit statements; `defer` bodies run at the end of this block.
 
         A block's last expression is evaluated for its effect when the block
@@ -945,13 +1157,13 @@ class PythonLane(Lane):
         if shadowed:
             self.out.line("try:")
             with self.out.indent():
-                self.block_body(block, tail=tail, defers=defers)
+                self.block_body(block, tail=tail, defers=defers, as_return=as_return)
             self.out.line("finally:")
             with self.out.indent():
                 for name, slot in reversed(saved_shadow):
                     self.out.line(f"{name} = {slot}")
         else:
-            self.block_body(block, tail=tail, defers=defers)
+            self.block_body(block, tail=tail, defers=defers, as_return=as_return)
         self.shadow_slot_stack.pop()
         self.scopes.pop()
         # Restore by assignment, not `pop()` then `extend(saved)`: the extend
@@ -989,21 +1201,21 @@ class PythonLane(Lane):
         return f"_pl_sh{self.shadow}_{name}"
 
     def block_body(
-        self, block: irl.Block, *, tail: bool, defers: list[irl.Stmt]
+        self, block: irl.Block, *, tail: bool, defers: list[irl.Stmt], as_return: bool = False
     ) -> None:
         """Emit a block's statements and its defers, without its scope frame."""
         if defers:
             self.out.line("try:")
             with self.out.indent():
-                self.block_suite(block, tail=tail)
+                self.block_suite(block, tail=tail, as_return=as_return)
             self.out.line("finally:")
             with self.out.indent():
                 for stmt in reversed(defers):
                     self.defer_body(stmt)
             return
-        self.block_suite(block, tail=tail)
+        self.block_suite(block, tail=tail, as_return=as_return)
 
-    def block_suite(self, block: irl.Block, *, tail: bool) -> None:
+    def block_suite(self, block: irl.Block, *, tail: bool, as_return: bool = False) -> None:
         """Emit a block's statements, with `pass` when there are none.
 
         Python refuses an empty suite, and an empty block is legal Polyglot:
@@ -1020,7 +1232,14 @@ class PythonLane(Lane):
             if not isinstance(stmt, (irl.SDefer, irl.SErrDefer)):
                 self.stmt(stmt)
         if tail and block.tail is not None:
-            self.stmt_expr(block.tail)
+            if as_return:
+                ret = getattr(self, "_fn_ret_ty", None)
+                value = self.exit_wrapped(
+                    self.wrap_to(ret, self.expr(block.tail))
+                )
+                self.out.line(f"return {value}")
+            else:
+                self.stmt_expr(block.tail)
         if self.out.since(mark) == 0:
             self.out.line("pass")
 
@@ -1557,7 +1776,7 @@ class PythonLane(Lane):
             self.out.line(f"raise _pl_Raised({self.expr(expr.value)})")
             return tmp
         if kind is irl.EAwait:
-            return self.expr(expr.expr)
+            return f"await {self.expr(expr.expr)}"
         if kind is irl.EClosure:
             return self.expr_closure(expr)
         if kind is irl.EPath:
@@ -1650,6 +1869,18 @@ class PythonLane(Lane):
             kind = "str"
         name = expr.method
         iterator = kind == "unknown" or "Iterator" in str(getattr(ty, "name", ""))
+        if isinstance(ty, Ty) and ty.is_numeric:
+            if name == "abs" and not args:
+                return f"abs({recv})"
+            if name in {"min", "max"} and len(args) == 1:
+                return f"{name}({recv}, {args[0]})"
+            if name == "clamp" and len(args) == 2:
+                return (
+                    f"({args[0]} if {recv} < {args[0]} else "
+                    f"({args[1]} if {recv} > {args[1]} else {recv}))"
+                )
+            if name == "round" and not args:
+                return f"_pl_math.floor({recv} + 0.5)"
         if iterator and name in {"resume", "send"}:
             if name == "resume":
                 return f"_pl_resume({recv})"
@@ -2339,7 +2570,105 @@ class PythonLane(Lane):
         if name == "stringify":
             text = expr.raw or ""
             return py_string(text)
+        if name == "join":
+            rendered = ", ".join(self.expr(arg) for arg in expr.args)
+            return f"_pl_join({rendered})"
+        if name == "select":
+            return self._emit_select(expr)
         raise self.refuse(expr, f"the `{expr.path}` macro has no lowering")
+
+    def _split_top_level(self, text: str, sep: str) -> list[str]:
+        """Split *text* on *sep* at paren/brace depth zero."""
+        parts: list[str] = []
+        current: list[str] = []
+        depth = 0
+        i = 0
+        n = len(text)
+        while i < n:
+            char = text[i]
+            if char in "({[":
+                depth += 1
+                current.append(char)
+            elif char in ")}]":
+                depth = max(0, depth - 1)
+                current.append(char)
+            elif depth == 0 and text.startswith(sep, i):
+                parts.append("".join(current))
+                current = []
+                i += len(sep)
+                continue
+            else:
+                current.append(char)
+            i += 1
+        if current:
+            parts.append("".join(current))
+        return [p.strip() for p in parts if p.strip()]
+
+    def _fragment_ir(self, text: str):
+        """Lower a Polyglot expression fragment to a shared IR node."""
+        from compiler.core.lexer import Lexer
+        from compiler.core.parser import Parser
+        from compiler.lowering import ir as irl
+        from compiler.lowering import lower as _lower
+        from compiler.lowering import types as _types
+
+        tokens = Lexer(text).lex()
+        parser = Parser(tokens)
+        ast_expr = parser.parse_expr()
+        node = _lower._expr(ast_expr)
+        # Type-annotate using a synthetic module so method dispatch and casts
+        # see the real function/value types where possible.  The fragment is
+        # wrapped in a function so the annotator has a valid container; its
+        # parameters are empty, so free names stay unknown but still emit.
+        import copy
+        module = copy.copy(self.module)
+        # shallow copy items list
+        module.items = list(self.module.items)
+        synth = irl.IFn(
+            name="__select_frag",
+            params=[],
+            ret=None,
+            body=irl.Block(stmts=[], tail=node),
+            loc=node.loc,
+        )
+        module.items = module.items + [synth]
+        _types.annotate(module)
+        # extract the annotated tail from the synthetic function
+        synth_fn = module.items[-1]
+        return synth_fn.body.tail
+
+    def _emit_select(self, expr: irl.EMacro) -> str:
+        raw = expr.raw if isinstance(expr.raw, str) else ""
+        if raw is None:
+            raw = ""
+        arms_text = self._split_top_level(raw, ",")
+        arm_strs: list[str] = []
+        for arm in arms_text:
+            halves = self._split_top_level(arm, "=>")
+            if len(halves) != 2:
+                raise self.refuse(expr, f"`select!` arm `{arm}` has no `=>` handler")
+            binding_parts = self._split_top_level(halves[0], "=")
+            if len(binding_parts) != 2:
+                raise self.refuse(
+                    expr, f"`select!` arm `{arm}` must bind a name: `name = future => ...`"
+                )
+            name = binding_parts[0].strip()
+            if not name.isidentifier():
+                raise self.refuse(
+                    expr, f"`select!` arm `{arm}` must bind an identifier"
+                )
+            future_text = binding_parts[1].strip()
+            handler_text = halves[1].strip()
+            future_ir = self._fragment_ir(future_text)
+            handler_ir = self._fragment_ir(handler_text)
+            future_py = self.expr(future_ir)
+            handler_py = self.expr(handler_ir)
+            arm_strs.append(
+                f"({future_py}, lambda {name}: {handler_py})"
+            )
+        if not arm_strs:
+            raise self.refuse(expr, "`select!` needs at least one arm")
+        return f"await _pl_select([{', '.join(arm_strs)}])"
 
     def try_is_option(self, expr: irl.ETryOp) -> bool:
         ty = expr.expr.ty if expr.expr is not None else None

@@ -259,3 +259,42 @@ The seven lane- and backend-specific rows (zig-1, wasm-1, abi-1, abi-2, http-1,
 json-1, ret-1) are tracked in the `Lane- and backend-specific open items` section above
 and in `docs/backend_gaps.md` / `tools/abi_parity/suppressions.json`; they are
 not counted in the sixteen.
+
+## Audit, 2026-12-31 — basic builtin surface
+
+The basic builtin audit found the surface already present as typed module
+functions, methods, or syntax, so no Python builtin was added to the prelude.
+Decisions are recorded in SPEC 7.2.9:
+
+- `abs`, `min`, `max`, `clamp`, `sum`, `sort`, `reverse_values`, `is_sorted` and
+  `to_string` are available through `std:prelude` from `std:math`, `std:algo`
+  and `std:fmt`. `std::cmp::max` and `std::cmp::min` are the two-value comparison
+  forms; the native backend now lowers them to comparisons like C99 instead of
+  emitting unresolved `max`/`min` calls.
+- `std:iter` and `std:num` stay module-only. Flat `include!` has no overload
+  resolution, so adding `std:iter` would shadow `std:algo::sum` and duplicate
+  `abs_i64`, `count_even` and `sum_squares`; `std:num` only forwards to
+  `std:math`, already in the prelude. Precondition: typed overload resolution or
+  namespace-qualified prelude exports.
+- Free `any`, `all`, `sorted`, `reversed`, `enumerate`, `zip`, `map`, `filter`,
+  `round`, `len`, `range`, `str`, `int`, `float` and `bool` are not added.
+  Methods, typed module helpers, range syntax and the existing conversion rules
+  cover these operations. `type_of` and `type_name` are intentionally
+  unsupported because the language has no runtime type-reflection model; they
+  remain `E003` unknown functions.
+- The reference Python backend and shared Python lane still accept undeclared
+  Python builtins when the front end does not type them. That is a pre-existing
+  reference-lane divergence, not a new surface; C99, Zig and native refuse or do
+  not lower those names. No new Python-only behaviour was added.
+- `input()` and `open()` are excluded from this batch because they need separate
+  host and I/O SPEC work.
+
+Pinned by `tests/test_stdlib_builtins.py`.
+
+## std:time on C99 remaining gaps
+
+- **C99 `?` operator**: Implemented via GNU statement expressions (`({ ... })`), which require gcc/clang. This is a portability limitation: the C99 lane will not build with strict ISO C compilers or MSVC. Enabled: `elapsed`, `now_utc`, `elapsed_ms`, `elapsed_duration`, `parse_iso`, `checked_add_duration`. `parse_iso` now supported after String ref param and `as_bytes` indexing support.
+- **C99 TypeTuple / civil parts**: Implemented (commit f997c30). Enabled: `year`, `month`, `day`, `hour`, `minute`, `second`, `millisecond`, `weekday_mon0`, `weekday_sun0`, `civil_parts`, `to_iso_string`, `format_ymd_hms`. `format!` macro now supported via snprintf into a malloc'd buffer.
+- **C99 `format!` macro**: Implemented via snprintf into a correctly sized malloc'd buffer. Returned String is owned by the caller and freed at scope exit; reassignment frees the previous value, so to_iso_string does not leak on repeated calls.
+- **C99 supported**: clock/seam (`now_ms`, `now_ns`, `monotonic_ms`, `monotonic_ns`, `sleep_blocking_ms`), Duration checked constructors/arithmetic, `from_ymd_hms` (timestamp_ms), `checked_add_duration`, invalid-date handling.
+- **Zig**: full std:time support including civil helpers and ISO roundtrip.

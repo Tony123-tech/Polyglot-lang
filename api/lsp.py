@@ -394,7 +394,7 @@ def _binding_of(text: str, position: dict[str, Any]) -> Any:
         from compiler.analysis.spans import binding_at_offset
 
         return binding_at_offset(program, text, _position_to_offset(text, position))
-    except Exception:
+    except (LexError, ParseError, ValueError, TypeError, IndexError, AttributeError, KeyError):
         return None
 
 
@@ -490,7 +490,7 @@ def _imported_definition(
     qualifier = _qualifier_before(text, offset)
     try:
         program = load_program(path)
-    except Exception:
+    except (OSError, ValueError, TypeError, LexError, ParseError, IncludeCycleError, IncludeNotFoundError, KeyError):
         return None
     candidates = [
         mangled
@@ -846,7 +846,7 @@ def _scoped_completion_items(
 
     try:
         program = _parse_document(text)
-    except Exception:
+    except (LexError, ParseError, ValueError, TypeError, IndexError, AttributeError, KeyError):
         return []
     owner = _enclosing_function(program, text, position)
     line = int(position.get("line", 0)) + 1

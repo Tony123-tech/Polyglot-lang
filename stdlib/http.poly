@@ -297,8 +297,16 @@ fn has_bad_header_name(name: String) -> bool {
         return true;
     }
     let colon = index_of(name.clone(), ":".to_string());
-    let space = index_of(name, " ".to_string());
-    colon.is_some() || space.is_some()
+    let space = index_of(name.clone(), " ".to_string());
+    let cr = index_of(name.clone(), "\r".to_string());
+    let lf = index_of(name, "\n".to_string());
+    colon.is_some() || space.is_some() || cr.is_some() || lf.is_some()
+}
+
+fn has_bad_header_value(value: String) -> bool {
+    let cr = index_of(value.clone(), "\r".to_string());
+    let lf = index_of(value, "\n".to_string());
+    cr.is_some() || lf.is_some()
 }
 
 fn known_method(method: String) -> bool {
@@ -388,6 +396,12 @@ pub fn validate(request_value: HttpRequest) -> Result<HttpRequest, HttpError> {
             return Err(HttpError::InvalidRequest(format!(
                 "malformed header name: {}",
                 header.name
+            )));
+        }
+        if has_bad_header_value(header.value.clone()) {
+            return Err(HttpError::InvalidRequest(format!(
+                "malformed header value: {}",
+                header.value
             )));
         }
     }

@@ -553,10 +553,7 @@ SEED_LABEL_CASES = (
         "item_syntax",
         ("ir:IUse", "ir:IMod", "ir:ITypeAlias", "ir:IImport"),
     ),
-    # `ir:IUnion` is *not* here: the Python lane refuses a C-style union by name
-    # ("a C-style union has no Python representation"), so the node never
-    # reaches the IR and no seed can cover its label.  The seed stays, in
-    # `SEED_LANE_REFUSALS`, to pin that the refusal stays named.
+    ("union_item", ("ir:IUnion",)),
     ("await_async", ("ir:EAwait",)),
     ("try_block", ("ir:EUnsupported",)),
     (
@@ -585,9 +582,7 @@ SEED_LABEL_CASES = (
 #: Seeds whose IR label the front end now makes unreachable, with the reason.
 #: Recorded rather than deleted: the label is still in the target list, and the
 #: next reader deserves to know why nothing reaches it.
-SEED_LANE_REFUSALS = {
-    "union_item": "ir:IUnion",
-}
+SEED_LANE_REFUSALS = {}
 
 
 #: Seeds whose label the lane is simply wrong about today, with what it does.
@@ -608,24 +603,6 @@ def test_targeted_seeds_reach_their_missing_ir_labels() -> None:
         hits = set(outcome.hits.split("\x1f")) if outcome.hits else set()
         assert set(expected) <= hits, f"{name} missed {set(expected) - hits}"
         assert outcome.status != "candidate", f"{name}: {outcome.kind} {outcome.detail}"
-
-
-def test_a_refused_seed_still_refuses_by_name() -> None:
-    """A label no seed can reach is a capability, and it stays attested.
-
-    The Python lane refuses a C-style union before lowering, so `ir:IUnion` is
-    unreachable by construction.  What the seed can still prove is that the
-    refusal is named: replacing it with a lowering error would be a regression
-    this test is here to catch.
-    """
-    fast_fuzz._init_worker(0)
-    for name, label in SEED_LANE_REFUSALS.items():
-        seed = fuzz_targets.seed_for(name)
-        outcome = fast_fuzz._run_case((0, seed.source, seed.name, seed.feature, ()))
-        assert outcome.kind == "lane_refuses", f"{name}: {outcome.kind} {outcome.detail}"
-        assert label.split(":")[-1] in outcome.detail, outcome.detail
-        hits = set(outcome.hits.split("\x1f")) if outcome.hits else set()
-        assert label not in hits, "the label is unreachable, not reached"
 
 
 def test_a_seed_with_a_known_defect_stays_red_until_it_is_fixed() -> None:

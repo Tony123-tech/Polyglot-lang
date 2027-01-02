@@ -436,7 +436,7 @@ def _print_next_step(error: Exception) -> None:
 
     try:
         fixed = apply_edits(_LAST_SOURCE, hint.edits)
-    except Exception:
+    except (FixRefused, ValueError, TypeError, IndexError, KeyError):
         return
     if fixed == _LAST_SOURCE:
         return
@@ -2229,7 +2229,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         program_for_lint = program
         try:
             warnings_list = lint(program_for_lint)
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             warnings_list = []
         if warnings_list:
             for line in render(warnings_list):
@@ -5529,7 +5529,7 @@ def _close_abandoned_coroutines(error: BaseException | None = None) -> None:
                     if callable(closer):
                         try:
                             closer()
-                        except Exception:  # noqa: S110 - closing twice is legal
+                        except (RuntimeError, ValueError, TypeError, AttributeError, OSError):  # noqa: S110 - closing twice is legal
                             # A coroutine that is already finished or closed raises
                             # here; either state is the one this cleanup wanted,
                             # so the exception carries no information.

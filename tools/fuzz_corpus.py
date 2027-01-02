@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from compiler.core.lexer import LexError
+from compiler.core.parser import ParseError
 from tools import fuzz_artifacts, fuzz_state, fuzz_targets
 
 CORPUS_CAP = 256
@@ -105,7 +107,7 @@ def template_tiers(repo: Path) -> tuple[list[Path], list[Path]]:
         text = path.read_text(encoding="utf-8")
         try:
             lowering.lower_text(text)
-        except Exception:  # noqa: S112 - a diagnostic template is just out
+        except (LexError, ParseError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, UnicodeError, SyntaxError):  # noqa: S112 - a diagnostic template is just out
             continue
         verdict = fuzz_oracles.evaluate(
             index, text, name=path.parent.name, feature="template"
@@ -159,7 +161,7 @@ def library_tiers(repo: Path) -> tuple[list[Path], list[Path]]:
         try:
             text = path.read_text(encoding="utf-8")
             lowering.lower_text(text)
-        except Exception:  # noqa: S112 - a refused file is just out
+        except (LexError, ParseError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, UnicodeError, SyntaxError):  # noqa: S112 - a refused file is just out
             continue
         verdict = fuzz_oracles.evaluate(index, text, name=path.stem, feature="library")
         if verdict.status == "agree":

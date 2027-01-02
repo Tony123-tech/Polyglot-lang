@@ -1,0 +1,13 @@
+async fn quick() -> i64 {
+    sleep_ms(5).await;
+    7
+}
+
+async fn main_async() -> i64 {
+    let r = timeout(200, quick()).await;
+    match r { Ok(v) => v, Err(_) => -1 }
+}
+
+fn main() {
+    print(block_on(main_async()));
+}

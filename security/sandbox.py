@@ -3694,7 +3694,7 @@ class SecretDrop:
 def _classify_secret(secret: Any, loc: SourceLocation) -> tuple[str, bool, int, str]:
     try:
         length = len(secret)
-    except Exception:
+    except TypeError:
         length = 0
     length = _require_int(length, "secret length", loc, minimum=0, code="E008")
     if isinstance(secret, bytearray):

@@ -14,11 +14,7 @@ pub fn crypto_constant_time_eq_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
     while i < a.len() {
         let left = a[i] as i64;
         let right = b[i] as i64;
-        if left > right {
-            diff = diff | (left - right);
-        } else {
-            diff = diff | (right - left);
-        }
+        diff = diff | ((left | right) - (left & right));
         i = i + 1;
     }
     diff == 0
