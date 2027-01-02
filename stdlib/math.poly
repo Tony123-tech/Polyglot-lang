@@ -160,6 +160,19 @@ pub fn trunc_f64(x: f64) -> f64 {
     (x as i64) as f64
 }
 
+// Fractional part with the same sign as `x`, matching Rust `f64::fract`.
+// Values beyond the i64 range share the cast edge of trunc_f64.
+pub fn fract_f64(x: f64) -> f64 {
+    x - trunc_f64(x)
+}
+
+// Magnitude of `magnitude`, with the sign of `sign`, matching Rust
+// `f64::copysign`. A non-negative `sign` yields a non-negative magnitude.
+pub fn copysign_f64(magnitude: f64, sign: f64) -> f64 {
+    let mag = abs_f64(magnitude);
+    if sign < 0.0 { -mag } else { mag }
+}
+
 // -1, 0 or 1: the sign of an integer, with zero keeping its own sign.
 pub fn sign_i64(x: i64) -> i64 {
     if x < 0 { return -1; }
