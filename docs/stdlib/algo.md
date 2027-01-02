@@ -108,5 +108,8 @@ rotate_left/k % len: modulo wrapping ensures large k stays in range.
 - `max_pair` (fn)
 - `min_pair` (fn)
 - `count_if_positive_prefix` (fn)
+- `second_max` (fn)
+- `all_in_range` (fn)
+- `sort_with` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.
