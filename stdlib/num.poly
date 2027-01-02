@@ -87,6 +87,19 @@ pub fn num_ctz(x: i64) -> i64 {
     count
 }
 
+// Bits needed to represent the non-negative magnitude of x in binary,
+// matching Python `int.bit_length`; num_bit_length(0) returns 0.
+pub fn num_bit_length(x: i64) -> i64 {
+    if x == 0 { return 0; }
+    let mut n = if x < 0 { -x } else { x };
+    let mut width = 0;
+    while n > 0 {
+        width = width + 1;
+        n = n / 2;
+    }
+    width
+}
+
 // Integer base raised to a non-negative exponent. None when the exponent is
 // negative (not representable as an i64). Overflow wraps like other num helpers.
 pub fn num_pow(base: i64, exponent: i64) -> Option<i64> {

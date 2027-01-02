@@ -341,6 +341,20 @@ pub fn running_max(values: Vec<i64>) -> Vec<i64> {
     out
 }
 
+// Prefix minima: result[i] is the smallest value in values[0..=i].
+pub fn running_min(values: Vec<i64>) -> Vec<i64> {
+    let mut out: Vec<i64> = [].to_vec();
+    if values.is_empty() { return out; }
+    let mut best = values[0];
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] < best { best = values[i]; }
+        out.push(best);
+        i = i + 1;
+    }
+    out
+}
+
 //==========================================================================
 // find_index — already documented above; see type rationale
 //==========================================================================
