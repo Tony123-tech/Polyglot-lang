@@ -106,6 +106,13 @@ def test_char_slice_matches_model(tmp_path) -> None:
     assert f("abc", -2, 2) == "ab"
 
 
+def test_is_alnum_text_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["is_alnum_text"]
+    for value in ["a1", "Z9", "abc", "123", "a b", "a-b", "", "a1!"]:
+        assert f(value) == value.isalnum()
+
+
 # ---------------------------------------------------------------------------
 # Lane probes
 # ---------------------------------------------------------------------------
