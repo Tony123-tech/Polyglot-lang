@@ -119,6 +119,62 @@ class AuditState:
 
 STATE = AuditState()
 
+# ---------- anti-oscillation guard ----------
+
+
+class AntiOscillationGuard:
+    """Disable a (rule, file) pair after repeated rollbacks."""
+
+    def __init__(self, threshold: int = 3, cooldown: int = 10):
+        self.threshold = threshold
+        self.cooldown = cooldown
+        self.cycle = 0
+        self._rollbacks: dict[tuple[str, str], int] = {}
+        self._disabled_until: dict[tuple[str, str], int] = {}
+        self._logged: set[tuple[str, str]] = set()
+
+    def advance_cycle(self) -> None:
+        self.cycle += 1
+
+    def record_rollback(self, rule: str, path: str) -> None:
+        key = (rule, path)
+        self._rollbacks[key] = self._rollbacks.get(key, 0) + 1
+        if self._rollbacks[key] >= self.threshold and key not in self._disabled_until:
+            self._disabled_until[key] = self.cycle + self.cooldown
+            if key not in self._logged:
+                self._logged.add(key)
+                log_text(
+                    f"DISABLED {rule} {path} for {self.cooldown} cycles "
+                    f"after {self._rollbacks[key]} rollbacks"
+                )
+
+    def is_disabled(self, rule: str, path: str) -> bool:
+        key = (rule, path)
+        until = self._disabled_until.get(key)
+        if until is None:
+            return False
+        if self.cycle >= until:
+            del self._disabled_until[key]
+            self._rollbacks[key] = 0
+            return False
+        return True
+
+    @property
+    def disabled(self) -> set[tuple[str, str]]:
+        return {
+            key
+            for key, until in self._disabled_until.items()
+            if self.cycle < until
+        }
+
+    @property
+    def disabled_rules(self) -> list[str]:
+        return [f"{r} {p}" for (r, p) in sorted(self.disabled)]
+
+
+OscillationGuard = AntiOscillationGuard
+OSCILLATION_GUARD = AntiOscillationGuard()
+
 # ---------- logging ----------
 
 
@@ -1030,7 +1086,15 @@ def atomic_verify(path: Path, original: str) -> tuple[bool, str]:
 def atomic_rollback(path: Path, original: str, rule: str, reason: str) -> None:
     path.write_text(original, encoding="utf-8")
     log_text(f"ROLLBACK {rule}: {path} ({reason})")
-    record_rollback(rule, str(path.relative_to(ROOT)), reason)
+    try:
+        record_rollback(rule, str(path.relative_to(ROOT)), reason)
+        rel = str(path.relative_to(ROOT))
+    except ValueError:
+        rel = str(path)
+    try:
+        OSCILLATION_GUARD.record_rollback(rule, rel)
+    except Exception:
+        pass
 
 
 class CompilerCodeFixer:
@@ -1039,6 +1103,7 @@ class CompilerCodeFixer:
     def __init__(self, force: bool = False):
         self.force = force
         self.demoted: set[str] = set()
+        self.anti_oscillation = OSCILLATION_GUARD
 
     def _guard(self, path: Path) -> bool:
         if is_dirty(path) and not self.force:
@@ -1478,7 +1543,7 @@ def throttle() -> None:
             time.sleep(1)
         if psutil.virtual_memory().percent > 85:
             time.sleep(2)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, ImportError, ModuleNotFoundError):
         pass
 
 
@@ -1618,6 +1683,7 @@ def main() -> int:
     try:
         while True:
             STATE.cycles += 1
+            OSCILLATION_GUARD.cycle = STATE.cycles
             log_text(f"=== cycle {STATE.cycles} ===")
             log_jsonl({"event": "cycle", "n": STATE.cycles})
             throttle()
