@@ -597,6 +597,17 @@ pub fn sum_squares(values: Vec<i64>) -> i64 {
     total
 }
 
+// Product of the i64 values; the empty product is 1. Overflow wraps like `sum`.
+pub fn product(values: Vec<i64>) -> i64 {
+    let mut total: i64 = 1;
+    let mut i = 0;
+    while i < values.len() {
+        total = total * values[i];
+        i = i + 1;
+    }
+    total
+}
+
 //==========================================================================
 // partition — split into below pivot and at_or_above pivot; order preserved
 //==========================================================================

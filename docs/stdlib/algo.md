@@ -73,6 +73,7 @@ bubble_sort — stable O(n²) sort, outer bound n-1
 - `chunks_exact` (fn)
 - `count_even` (fn)
 - `sum_squares` (fn)
+- `product` (fn)
 - `partition` (fn)
 - `dedup_preserve` (fn)
 - `index_of_max` (fn)
