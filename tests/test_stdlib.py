@@ -380,6 +380,67 @@ fn stdlib_probe_rng_sequence() -> i64 {
 """
 
 
+PROBE_TIER1_PARITY = r"""
+fn stdlib_probe_tier1_parity() -> i64 {
+    let mut score = 0;
+    let e_acute = "e" + __chr(769).to_string();
+    if grapheme_count(e_acute.clone()) == 1 { score = score + 1; }
+    if first_grapheme(e_acute.clone()) == e_acute { score = score + 1; }
+    if graphemes(e_acute.clone() + "a").len() == 2 { score = score + 1; }
+    let value_count = match parse_many("[2, 3] true") {
+        Ok(values) => values.len() as i64,
+        Err(_) => -1,
+    };
+    if value_count == 2 { score = score + 1; }
+    let parsed_end = match parse_at("[2, 3] tail", 0) {
+        Ok(pair) => pair.1,
+        Err(_) => -1,
+    };
+    if parsed_end == 6 { score = score + 1; }
+    let digit_len = match compile("[[:digit:]]+") {
+        Ok(rx) => match rx.re_match("123") {
+            Ok(found) => match found {
+                Some(m) => m.length(),
+                None => 0,
+            },
+            Err(_) => -1,
+        },
+        Err(_) => -1,
+    };
+    if digit_len == 3 { score = score + 1; }
+    let alpha_len = match compile("[[:alpha:]]+") {
+        Ok(rx) => match rx.re_match("abc") {
+            Ok(found) => match found {
+                Some(m) => m.length(),
+                None => 0,
+            },
+            Err(_) => -1,
+        },
+        Err(_) => -1,
+    };
+    if alpha_len == 3 { score = score + 1; }
+    let bad = compile("[[:bogus:]]");
+    if bad.is_err() { score = score + 1; }
+    let row = from_slice([1.0, 2.0, 3.0].to_vec());
+    let col = match from_vec([10.0, 20.0].to_vec(), 2, 1) {
+        Ok(value) => value,
+        Err(_) => zeros(0, 0),
+    };
+    let summed_at = match col.add_broadcast(&row) {
+        Ok(summed) => summed.at(1, 2),
+        Err(_) => -1.0,
+    };
+    if summed_at == 23.0 { score = score + 1; }
+    let product_at = match col.mul_broadcast(&row) {
+        Ok(product) => product.at(0, 2),
+        Err(_) => -1.0,
+    };
+    if product_at == 30.0 { score = score + 1; }
+    score
+}
+"""
+
+
 # (probe function name, std module for the Python run, source)
 PROBES = (
     ("stdlib_probe_math", "math", PROBE_MATH),
@@ -393,6 +454,7 @@ PROBES = (
     ("stdlib_probe_inv_identity", "linalg", PROBE_INV_IDENTITY),
     ("stdlib_probe_solve_exact", "linalg", PROBE_SOLVE_EXACT),
     ("stdlib_probe_rng_sequence", "random", PROBE_RNG_SEQUENCE),
+    ("stdlib_probe_tier1_parity", "prelude", PROBE_TIER1_PARITY),
 )
 
 EXPECTED = {
@@ -407,6 +469,7 @@ EXPECTED = {
     "stdlib_probe_inv_identity": 1,
     "stdlib_probe_solve_exact": 1,
     "stdlib_probe_rng_sequence": 1,
+    "stdlib_probe_tier1_parity": 10,
 }
 
 
@@ -421,6 +484,8 @@ def _stdlib_preamble() -> str:
         "numpy",
         "linalg",
         "random",
+        "re",
+        "json_text",
     ):
         text = (STDLIB / f"{name}.poly").read_text(encoding="utf-8")
         chunks.append(
@@ -461,7 +526,10 @@ def _run_python(tmp_path: Path, source: str) -> subprocess.CompletedProcess[str]
 
 
 def _python_program(module: str, probe: str, source: str) -> str:
-    return f'include!("std:{module}");\n\n{source}\nfn main() -> i64 {{ {probe}() }}\n'
+    extra = ""
+    if module == "prelude":
+        extra = 'include!("std:re");\ninclude!("std:json_text");\n'
+    return f'{extra}include!("std:{module}");\n\n{source}\nfn main() -> i64 {{ {probe}() }}\n'
 
 
 # ---------------------------------------------------------------------------
