@@ -230,3 +230,82 @@ def test_atan2_f64_matches_model(tmp_path) -> None:
         (3.0, -2.0),
     ]:
         assert f(y, x) == pytest.approx(math.atan2(y, x), rel=1e-5, abs=1e-6)
+
+
+def test_sinh_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["sinh_f64"]
+    for value in [-2.0, -0.8, 0.0, 0.3, 1.0, 2.0]:
+        assert f(value) == pytest.approx(math.sinh(value), rel=1e-9, abs=1e-9)
+
+
+def test_cosh_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["cosh_f64"]
+    for value in [-2.0, -0.8, 0.0, 0.3, 1.0, 2.0]:
+        assert f(value) == pytest.approx(math.cosh(value), rel=1e-9, abs=1e-9)
+
+
+def test_tanh_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["tanh_f64"]
+    for value in [-2.0, -0.8, 0.0, 0.3, 1.0, 2.0]:
+        assert f(value) == pytest.approx(math.tanh(value), rel=1e-9, abs=1e-9)
+
+
+def test_asinh_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["asinh_f64"]
+    for value in [-2.0, -0.8, 0.0, 0.3, 1.0, 5.0]:
+        assert f(value) == pytest.approx(math.asinh(value), rel=1e-9, abs=1e-9)
+
+
+def test_acosh_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["acosh_f64"]
+    for value in [1.0, 1.2, 2.0, 5.0, 10.0]:
+        assert f(value) == pytest.approx(math.acosh(value), rel=1e-9, abs=1e-9)
+
+
+def test_atanh_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["atanh_f64"]
+    for value in [-0.9, -0.5, 0.0, 0.3, 0.9]:
+        assert f(value) == pytest.approx(math.atanh(value), rel=1e-9, abs=1e-9)
+
+
+def test_exp2_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["exp2_f64"]
+    for value in [-2.0, 0.0, 0.5, 1.0, 3.0, 7.0]:
+        assert f(value) == pytest.approx(math.exp2(value), rel=1e-9, abs=1e-9)
+
+
+def test_expm1_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["expm1_f64"]
+    for value in [-1.0, -0.3, 0.0, 0.2, 1.0, 2.0]:
+        assert f(value) == pytest.approx(math.expm1(value), rel=1e-9, abs=1e-9)
+
+
+def test_remainder_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["remainder_f64"]
+    for a, b in [
+        (7.0, 3.0),
+        (-7.0, 3.0),
+        (7.5, 2.5),
+        (1.0, 2.0),
+        (-1.0, 2.0),
+        (3.0, 2.0),
+        (0.0, 3.0),
+        (5.0, 4.0),
+    ]:
+        assert f(a, b) == pytest.approx(math.remainder(a, b), rel=1e-9, abs=1e-9)
+
+
+def test_ldexp_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["ldexp_f64"]
+    for x, n in [(1.0, 3), (2.5, -2), (0.7, 4), (-1.5, 3), (3.0, -1)]:
+        assert f(x, n) == pytest.approx(math.ldexp(x, n), rel=1e-9, abs=1e-9)
