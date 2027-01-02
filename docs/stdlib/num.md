@@ -6,6 +6,8 @@ std:num — small integer helpers that need no host support.
 
 - `num_sign` (fn)
 - `num_abs` (fn)
+- `num_min` (fn)
+- `num_max` (fn)
 - `num_is_even` (fn)
 - `num_is_odd` (fn)
 - `num_is_power_of_two` (fn)
