@@ -21,6 +21,7 @@ std:math — integer and floating-point helpers.
 - `floor_f64` (fn)
 - `ceil_f64` (fn)
 - `round_f64` (fn)
+- `trunc_f64` (fn)
 - `sign_i64` (fn)
 - `is_even` (fn)
 - `is_odd` (fn)
