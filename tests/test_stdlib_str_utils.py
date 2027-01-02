@@ -66,6 +66,46 @@ def test_split_lines_matches_model(tmp_path) -> None:
     assert f("x\r\ny\r\nz") == ["x", "y", "z"]
 
 
+def test_parse_i64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["parse_i64"]
+    assert f("  -42 ") == -42
+    assert f("  7  ") == 7
+    assert f("12x") == 12
+    assert f("-") == 0
+
+
+def test_parse_i64_strict_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["parse_i64_strict"]
+    assert f("42").unwrap() == 42
+    assert f("-42").unwrap() == -42
+    assert f("+7").unwrap() == 7
+    assert f("12x").is_none()
+    assert f(" 42").is_none()
+    assert f("-").is_none()
+    assert f("").is_none()
+
+
+def test_parse_digits_i64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["parse_digits_i64"]
+    assert f("42").unwrap() == 42
+    assert f("-7").is_none()
+    assert f("12x").is_none()
+    assert f("").is_none()
+
+
+def test_char_slice_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["char_slice"]
+    assert f("abc", 1, 3) == "bc"
+    assert f("hello", 1, 4) == "ell"
+    assert f("中文x", 0, 2) == "中文"
+    assert f("abc", 0, 9) == "abc"
+    assert f("abc", -2, 2) == "ab"
+
+
 # ---------------------------------------------------------------------------
 # Lane probes
 # ---------------------------------------------------------------------------
