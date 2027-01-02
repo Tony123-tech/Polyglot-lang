@@ -693,3 +693,126 @@ pub fn partition_text(text: String, sep: String) -> (String, String) {
 pub fn count_occurrences_str(text: String, needle: String) -> i64 {
     count_substring(text, needle)
 }
+
+pub fn starts_with_ignore_case(text: String, prefix: String) -> bool {
+    to_lower(text).starts_with(to_lower(prefix))
+}
+
+pub fn ends_with_ignore_case(text: String, suffix: String) -> bool {
+    to_lower(text).ends_with(to_lower(suffix))
+}
+
+pub fn contains_ignore_case(text: String, needle: String) -> bool {
+    to_lower(text).contains(to_lower(needle))
+}
+
+pub fn is_alnum_text(text: String) -> bool {
+    if text.is_empty() { return false; }
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        let digit = c >= "0" && c <= "9";
+        let lower = c >= "a" && c <= "z";
+        let upper = c >= "A" && c <= "Z";
+        if !digit && !lower && !upper { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn char_at(text: String, index: i64) -> String {
+    let chars = text.chars();
+    if index < 0 || index >= chars.len() as i64 { return "".to_string(); }
+    chars[index as usize].to_string()
+}
+
+fn su_codepoint(piece: String) -> i64 {
+    let bytes = piece.as_bytes();
+    let n = bytes.len();
+    if n == 0 { return 0; }
+    let b0 = bytes[0] as i64;
+    if n == 1 { return b0; }
+    if n == 2 { return (b0 - 192) * 64 + (bytes[1] as i64 - 128); }
+    if n == 3 {
+        return (b0 - 224) * 4096 + (bytes[1] as i64 - 128) * 64 + (bytes[2] as i64 - 128);
+    }
+    (b0 - 240) * 262144 + (bytes[1] as i64 - 128) * 4096 + (bytes[2] as i64 - 128) * 64 + (bytes[3] as i64 - 128)
+}
+
+fn su_is_extend(code: i64) -> bool {
+    if code >= 768 && code <= 879 { return true; }
+    if code >= 6832 && code <= 6911 { return true; }
+    if code >= 7616 && code <= 7679 { return true; }
+    if code >= 8400 && code <= 8447 { return true; }
+    if code >= 65024 && code <= 65039 { return true; }
+    if code >= 917760 && code <= 917999 { return true; }
+    if code >= 127995 && code <= 127999 { return true; }
+    false
+}
+
+fn su_cluster_end(chars: Vec<char>, start: i64) -> i64 {
+    let count = chars.len() as i64;
+    let first = su_codepoint(chars[start as usize].to_string());
+    let mut i = start + 1;
+    while i < count {
+        let code = su_codepoint(chars[i as usize].to_string());
+        if code == 8205 {
+            i = i + 1;
+            if i < count { i = i + 1; }
+            continue;
+        }
+        if su_is_extend(code) {
+            i = i + 1;
+            continue;
+        }
+        if i == start + 1 && first >= 127462 && first <= 127487 && code >= 127462 && code <= 127487 {
+            i = i + 1;
+            continue;
+        }
+        break;
+    }
+    i
+}
+
+pub fn grapheme_count(text: String) -> i64 {
+    let chars = text.chars();
+    let mut count = 0;
+    let mut i = 0;
+    while i < chars.len() as i64 {
+        i = su_cluster_end(chars.clone(), i);
+        count = count + 1;
+    }
+    count
+}
+
+pub fn first_grapheme(text: String) -> String {
+    let chars = text.chars();
+    if chars.len() == 0 { return "".to_string(); }
+    let end = su_cluster_end(chars.clone(), 0);
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < end {
+        parts.push(chars[i as usize].to_string());
+        i = i + 1;
+    }
+    parts.join("".to_string())
+}
+
+pub fn graphemes(text: String) -> Vec<String> {
+    let chars = text.chars();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() as i64 {
+        let end = su_cluster_end(chars.clone(), i);
+        let mut parts: Vec<String> = Vec::new();
+        let mut k = i;
+        while k < end {
+            parts.push(chars[k as usize].to_string());
+            k = k + 1;
+        }
+        out.push(parts.join("".to_string()));
+        i = end;
+    }
+    out
+}

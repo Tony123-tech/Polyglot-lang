@@ -59,6 +59,29 @@ EXCLUDE_DIRS = {
     "node_modules",
 }
 
+# Confidence level per rule (high/medium/low).
+_RULE_CONFIDENCE: dict[str, str] = {
+    "AB-079": "high",
+    "POLY-UNCHECKED-UNWRAP": "high",
+    "POLY-REDUNDANT-CLONE": "high",
+    "POLY-UNCHECKED-ARITH": "medium",
+    "POLY-UNBOUNDED-INDEX": "medium",
+    "POLY-WHILE-INCR": "low",
+    "POLY-NESTED-LOOP": "low",
+    "POLY-VEC-CAPACITY": "low",
+    "POLY-CROSS-BACKEND": "low",
+    "POLY-CAST-OVERFLOW": "high",
+    "SHIFT-OVERFLOW": "medium",
+    "TYPE-ANY-FALLBACK": "medium",
+    "STRUCT-PADDING": "low",
+    "ARCH-BOUNDARY": "low",
+    "LOOP-TO-ITER": "low",
+    "REDUNDANT-COLLECT": "low",
+    "BOOL-TRAP": "low",
+    "CONC-SCHED-FUZZ": "low",
+    "COMPLEXITY-GUARD": "low",
+}
+
 PYTHON = None
 POLYGLOT = None
 
@@ -92,6 +115,7 @@ class Finding:
     end_col: int = 0
     message: str = ""
     fingerprint: str = ""
+    confidence: str = "medium"
 
     def __post_init__(self) -> None:
         if not self.end_line:
@@ -102,6 +126,8 @@ class Finding:
             self.fingerprint = hashlib.sha256(
                 f"{self.rule}:{self.path}:{self.line}:{self.message}".encode()
             ).hexdigest()[:16]
+        if self.confidence == "medium" and self.rule in _RULE_CONFIDENCE:
+            self.confidence = _RULE_CONFIDENCE[self.rule]
 
     def render(self) -> str:
         return f"{self.rule} {self.path}:{self.line}: {self.message}"
@@ -118,6 +144,99 @@ class AuditState:
 
 
 STATE = AuditState()
+
+# ---------- anti-oscillation guard ----------
+
+
+class AntiOscillationGuard:
+    """Disable a (rule, file) pair after repeated rollbacks."""
+
+    def __init__(self, threshold: int = 3, cooldown: int = 10):
+        self.threshold = threshold
+        self.cooldown = cooldown
+        self.cycle = 0
+        self._rollbacks: dict[tuple[str, str], int] = {}
+        self._disabled_until: dict[tuple[str, str], int] = {}
+        self._logged: set[tuple[str, str]] = set()
+
+    def advance_cycle(self) -> None:
+        self.cycle += 1
+
+    def record_rollback(self, rule: str, path: str) -> None:
+        key = (rule, path)
+        self._rollbacks[key] = self._rollbacks.get(key, 0) + 1
+        if self._rollbacks[key] >= self.threshold and key not in self._disabled_until:
+            self._disabled_until[key] = self.cycle + self.cooldown
+            if key not in self._logged:
+                self._logged.add(key)
+                log_text(
+                    f"DISABLED {rule} {path} for {self.cooldown} cycles "
+                    f"after {self._rollbacks[key]} rollbacks"
+                )
+
+    def is_disabled(self, rule: str, path: str) -> bool:
+        key = (rule, path)
+        until = self._disabled_until.get(key)
+        if until is None:
+            return False
+        if self.cycle >= until:
+            del self._disabled_until[key]
+            self._rollbacks[key] = 0
+            return False
+        return True
+
+    @property
+    def disabled(self) -> set[tuple[str, str]]:
+        return {
+            key
+            for key, until in self._disabled_until.items()
+            if self.cycle < until
+        }
+
+    @property
+    def disabled_rules(self) -> list[str]:
+        return [f"{r} {p}" for (r, p) in sorted(self.disabled)]
+
+
+OscillationGuard = AntiOscillationGuard
+OSCILLATION_GUARD = AntiOscillationGuard()
+
+
+FIXABLE_RULES = frozenset(
+    {"AB-079", "POLY-REDUNDANT-CLONE", "AST-INDEX-BASE", "STRING-PUSH"}
+)
+
+
+def is_fixable_rule(rule: str) -> bool:
+    return rule in FIXABLE_RULES
+def apply_allowlist(findings, allowlist=None, keep_fixable: bool = True):
+    if allowlist is None:
+        allow = set()
+    elif isinstance(allowlist, (set, list, tuple)):
+        allow = set(allowlist)
+    elif isinstance(allowlist, (str, Path)):
+        allow = load_allowlist(allowlist)
+    else:
+        allow = set(allowlist)
+    if not allow:
+        return list(findings)
+    suppressed_rules = {x for x in allow if isinstance(x, str)}
+    suppressed_pairs = {x for x in allow if isinstance(x, tuple)}
+    out: list = []
+    for f in findings:
+        if (getattr(f, "rule", None), getattr(f, "path", None)) in suppressed_pairs:
+            continue
+        if getattr(f, "rule", None) in suppressed_rules:
+            if keep_fixable and is_fixable_rule(getattr(f, "rule", "")):
+                out.append(f)
+                continue
+            continue
+        out.append(f)
+    return out
+
+
+filter_allowlist = apply_allowlist
+allowlist_filter = apply_allowlist
 
 # ---------- logging ----------
 
@@ -254,14 +373,47 @@ def file_changed(path: Path, cache: dict) -> bool:
 # ---------- dirty tree guard ----------
 
 
-CONSOLIDATED = ROOT / "regression" / "audit_findings_consolidated.md"
+CONSOLIDATED = BUILD / "reports" / "audit_findings_consolidated.md"
 SHORT_REPORT = REPORTS / "audit_short_report.md"
 
 
+_GENERATED_PATH_PATTERNS = (
+    "build/",
+    "regression/audit_findings",
+    ".log",
+    "audit_state",
+    "pytest-tmp",
+    ".pytest_cache",
+)
+
+
+def _is_generated_path(path: Path) -> bool:
+    """Return True if *path* is a generated artifact that must not block fixes."""
+    try:
+        rel = path.relative_to(ROOT).as_posix()
+    except ValueError:
+        rel = str(path)
+    if rel.startswith("build/"):
+        return True
+    if rel.startswith("regression/audit_findings"):
+        return True
+    if rel.endswith(".log"):
+        return True
+    if "audit_state" in rel or rel.endswith(".jsonl"):
+        return True
+    if "pytest-tmp" in rel or ".pytest_cache" in rel:
+        return True
+    return False
+
+
 def is_dirty(path: Path) -> bool:
-    res = run_cmd(
-        ["git", "status", "--porcelain", str(path.relative_to(ROOT))], timeout=30
-    )
+    if _is_generated_path(path):
+        return False
+    try:
+        rel = str(path.relative_to(ROOT))
+    except ValueError:
+        return False
+    res = run_cmd(["git", "status", "--porcelain", rel], timeout=30)
     return bool(res.stdout.strip())
 
 
@@ -917,13 +1069,50 @@ def dirty_guard(path: Path) -> bool:
     return True
 
 
+def _safe_redundant_clone_transform(text: str) -> tuple[str, bool]:
+    """Remove .clone() only where the cloned value is not used again later."""
+    lines = text.splitlines(keepends=True)
+    new_lines = list(lines)
+    changed = False
+    for i, line in enumerate(lines):
+        m = _RE_CLONE_LET_MUT.search(line)
+        if not m:
+            continue
+        new_var = m.group(1)
+        cloned = m.group(2)
+        later = "".join(lines[i + 1 :])
+        if re.search(r"\b" + re.escape(cloned) + r"\b", later):
+            # cloned value is used again later; moving would be unsafe
+            continue
+        if new_var == cloned:
+            continue
+        # also ensure the new binding is not the same as cloned (no-op guard)
+        new_line = line.replace(f"{cloned}.clone()", cloned, 1)
+        if new_line == line:
+            new_line = _RE_CLONE_SUB.sub(
+                lambda mm: mm.group(1) if mm.group(1) == cloned else mm.group(0),
+                line,
+                count=1,
+            )
+        if new_line != line:
+            new_lines[i] = new_line
+            changed = True
+    return "".join(new_lines), changed
+
+
 def try_fix_redundant_clone(path: Path, finding: Finding) -> bool:
     """Attempt to remove .clone(); rollback if polyglot check fails."""
     if not dirty_guard(path):
         return False
     text = path.read_text(encoding="utf-8")
-    new_text = _RE_CLONE_SUB.sub(r"\1", text)
-    if new_text == text:
+    new_text, changed = _safe_redundant_clone_transform(text)
+    if not changed:
+        return False
+    try:
+        rel = str(path.relative_to(ROOT))
+    except ValueError:
+        rel = str(path)
+    if OSCILLATION_GUARD.is_disabled("POLY-REDUNDANT-CLONE", rel):
         return False
     path.write_text(new_text, encoding="utf-8")
     # run polyglot check if available
@@ -1030,7 +1219,15 @@ def atomic_verify(path: Path, original: str) -> tuple[bool, str]:
 def atomic_rollback(path: Path, original: str, rule: str, reason: str) -> None:
     path.write_text(original, encoding="utf-8")
     log_text(f"ROLLBACK {rule}: {path} ({reason})")
-    record_rollback(rule, str(path.relative_to(ROOT)), reason)
+    try:
+        record_rollback(rule, str(path.relative_to(ROOT)), reason)
+        rel = str(path.relative_to(ROOT))
+    except ValueError:
+        rel = str(path)
+    try:
+        OSCILLATION_GUARD.record_rollback(rule, rel)
+    except Exception:
+        pass
 
 
 class CompilerCodeFixer:
@@ -1039,6 +1236,7 @@ class CompilerCodeFixer:
     def __init__(self, force: bool = False):
         self.force = force
         self.demoted: set[str] = set()
+        self.anti_oscillation = OSCILLATION_GUARD
 
     def _guard(self, path: Path) -> bool:
         if is_dirty(path) and not self.force:
@@ -1048,6 +1246,12 @@ class CompilerCodeFixer:
 
     def fix_ab079(self, path: Path) -> bool:
         if "AB-079" in self.demoted:
+            return False
+        try:
+            rel = str(path.relative_to(ROOT))
+        except ValueError:
+            rel = str(path)
+        if self.anti_oscillation.is_disabled("AB-079", rel):
             return False
         if not self._guard(path):
             return False
@@ -1070,17 +1274,23 @@ class CompilerCodeFixer:
     def fix_redundant_clone(self, path: Path) -> bool:
         if "POLY-REDUNDANT-CLONE" in self.demoted:
             return False
+        try:
+            rel = str(path.relative_to(ROOT))
+        except ValueError:
+            rel = str(path)
+        if self.anti_oscillation.is_disabled("POLY-REDUNDANT-CLONE", rel):
+            return False
         if not self._guard(path):
             return False
         original = path.read_text(encoding="utf-8")
-        text = original
-        new_text = __import__("re").sub(r"(\w+)\.clone\(\)", r"\1", text)
-        if new_text == text:
+        new_text, changed = _safe_redundant_clone_transform(original)
+        if not changed:
             return False
         path.write_text(new_text, encoding="utf-8")
         ok, reason = atomic_verify(path, original)
         if not ok:
             atomic_rollback(path, original, "POLY-REDUNDANT-CLONE", reason)
+            self.anti_oscillation.record_rollback("POLY-REDUNDANT-CLONE", rel)
             self.demoted.add("POLY-REDUNDANT-CLONE")
             return False
         return True
@@ -1089,32 +1299,54 @@ class CompilerCodeFixer:
         """Rewrite unsafe target.base accesses on AST Index nodes in api/ and compiler/."""
         if "AST-INDEX-BASE" in self.demoted:
             return 0
+        if self.anti_oscillation.is_disabled("AST-INDEX-BASE", "api") and \
+                self.anti_oscillation.is_disabled("AST-INDEX-BASE", "compiler"):
+            return 0
         fixed = 0
         for base in ("api", "compiler"):
             for p in (ROOT / base).rglob("*.py"):
                 if any(part in EXCLUDE_DIRS for part in p.parts):
                     continue
+                rel = str(p.relative_to(ROOT))
+                if self.anti_oscillation.is_disabled("AST-INDEX-BASE", rel):
+                    continue
                 if not self._guard(p):
                     continue
                 original = p.read_text(encoding="utf-8")
-                # Only rewrite attribute access named base on Index-like targets heuristic:
-                # replace .base with getattr(...)
                 import re as _re
 
-                new_text = _re.sub(
-                    r"(\w+)\.base\b",
-                    lambda m: (
-                        'getattr(%s, "receiver", getattr(%s, "base", %s))'
-                        % (m.group(1), m.group(1), m.group(1))
-                    ),
-                    original,
-                )
+                lines = original.splitlines(keepends=True)
+                new_lines = []
+                changed = False
+                for line in lines:
+                    if line.lstrip().startswith(("import ", "from ")):
+                        new_lines.append(line)
+                        continue
+                    new_line = _re.sub(
+                        r"(\w+)\.base\b",
+                        lambda m: (
+                            'getattr(%s, "receiver", getattr(%s, "base", %s))'
+                            % (m.group(1), m.group(1), m.group(1))
+                        ),
+                        line,
+                    )
+                    if new_line != line:
+                        changed = True
+                    new_lines.append(new_line)
+                new_text = "".join(new_lines)
                 if new_text == original:
+                    continue
+                # validate resulting source before writing
+                try:
+                    ast.parse(new_text)
+                except SyntaxError:
+                    log_text(f"AST-INDEX-BASE skip (invalid syntax): {p}")
                     continue
                 p.write_text(new_text, encoding="utf-8")
                 ok, reason = atomic_verify(p, original)
                 if not ok:
                     atomic_rollback(p, original, "AST-INDEX-BASE", reason)
+                    self.anti_oscillation.record_rollback("AST-INDEX-BASE", rel)
                     self.demoted.add("AST-INDEX-BASE")
                     return fixed
                 fixed += 1
@@ -1215,7 +1447,10 @@ def apply_ab079_fix(path: Path) -> bool:
 
 
 def audit_once(
-    staged_only: bool = False, only_rules: set[str] | None = None, dry_run: bool = False
+    staged_only: bool = False,
+    only_rules: set[str] | None = None,
+    dry_run: bool = False,
+    allowlist=None,
 ) -> list[Finding]:
     cache = load_cache()
     targets = _all_target_files(staged_only=staged_only)
@@ -1270,6 +1505,9 @@ def audit_once(
     if only_rules:
         all_findings = [f for f in all_findings if f.rule in only_rules]
 
+    # allowlist: suppress known false positives, but keep fixable findings visible
+    all_findings = apply_allowlist(all_findings, allowlist, keep_fixable=True)
+
     # fingerprint dedup
     new_findings = []
     for f in all_findings:
@@ -1282,6 +1520,29 @@ def audit_once(
     # auto-fix if --fix
     # handled by caller flag; here just return findings
     return new_findings
+
+
+def load_allowlist(path: str) -> dict:
+    """Load an allowlist JSON config of {rule: [path patterns]}."""
+    if not path:
+        return {}
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def filter_allowlist(findings: list[Finding], allow: dict) -> list[Finding]:
+    """Drop findings matching an allowlist entry (rule + path substring)."""
+    if not allow:
+        return findings
+    out: list[Finding] = []
+    for f in findings:
+        patterns = allow.get(f.rule, [])
+        if any(p in f.path for p in patterns):
+            continue
+        out.append(f)
+    return out
 
 
 def _audit_file_worker(path_str: str) -> list[Finding]:
@@ -1478,7 +1739,7 @@ def throttle() -> None:
             time.sleep(1)
         if psutil.virtual_memory().percent > 85:
             time.sleep(2)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, ImportError, ModuleNotFoundError):
         pass
 
 
@@ -1561,6 +1822,12 @@ def main() -> int:
         default="",
         help="compare against a previous --json file; show new findings only",
     )
+    parser.add_argument(
+        "--verbose", action="store_true", help="show medium/low findings in detail"
+    )
+    parser.add_argument(
+        "--allow", type=str, default="", help="path to allowlist JSON config file"
+    )
     args = parser.parse_args()
 
     _append_log_header()
@@ -1576,6 +1843,7 @@ def main() -> int:
 
     set_force(args.force)
     only_rules = set(x.strip() for x in args.only.split(",") if x.strip()) or None
+    allow_list = load_allowlist(args.allow)
     if only_rules:
         known = set(_known_rule_names())
         unknown = sorted(only_rules - known)
@@ -1618,6 +1886,7 @@ def main() -> int:
     try:
         while True:
             STATE.cycles += 1
+            OSCILLATION_GUARD.cycle = STATE.cycles
             log_text(f"=== cycle {STATE.cycles} ===")
             log_jsonl({"event": "cycle", "n": STATE.cycles})
             throttle()
@@ -1629,16 +1898,30 @@ def main() -> int:
                 only_rules=only_rules,
                 dry_run=args.dry_run,
             )
-            log_text(f"cycle {STATE.cycles}: {len(findings)} new findings")
+            # Apply allowlist filter
+            findings = filter_allowlist(findings, allow_list)
+            log_text(f"cycle {STATE.cycles}: {len(findings)} new findings (after allowlist)")
             for f in findings:
                 log_text("  " + f.render())
                 log_jsonl({"event": "finding", **asdict(f)})
             if args.summary:
-                counts: dict[str, int] = {}
+                # Group by rule and confidence; show high first
+                by_rule: dict[str, dict[str, int]] = {}
                 for f in findings:
-                    counts[f.rule] = counts.get(f.rule, 0) + 1
-                for rule in sorted(counts):
-                    print(f"{rule}: {counts[rule]}")
+                    by_rule.setdefault(f.rule, {"high": 0, "medium": 0, "low": 0})
+                    by_rule[f.rule][f.confidence] += 1
+                # Print high-confidence first, then medium, then low
+                order = ["high", "medium", "low"]
+                for conf in order:
+                    for rule in sorted(by_rule):
+                        c = by_rule[rule].get(conf, 0)
+                        if c:
+                            print(f"{rule} ({conf}): {c}")
+                # Also print total per rule
+                print("---")
+                for rule in sorted(by_rule):
+                    total = sum(by_rule[rule].values())
+                    print(f"{rule} (total): {total}")
             prev_fps: set[str] = set()
             if args.diff and Path(args.diff).exists():
                 try:
@@ -2069,6 +2352,10 @@ def rule_float_equality(path):
 
 def rule_shift_overflow(path):
     out = []
+    # Only flag user .poly source files; skip codegen/compiler internals
+    user_path = str(path.relative_to(ROOT))
+    if "/compiler/" in user_path or "/backends/" in user_path:
+        return out
     text = _read(path)
     for i, line in enumerate(text.splitlines(), 1):
         if "<<" in line or ">>" in line:
@@ -2214,19 +2501,27 @@ def rule_on2_linear_contains(path):
 def rule_redundant_collect(path):
     out = []
     text = _read(path)
+    # Only flag intermediate collects with evidence of further iteration.
+    # Not every .collect<>Vec is redundant.
+    collect_count = text.count(".collect<")
+    if collect_count < 1:
+        return out
     for i, line in enumerate(text.splitlines(), 1):
-        if ".collect::<Vec" in line or ".collect::<Vec<" in line:
-            out.append(
-                Finding(
-                    "REDUNDANT-COLLECT",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "intermediate collect; consider lazy iterator",
+        if ".collect<" in line:
+            # Check if the result is iterated over later in the same function.
+            after = "\n".join(text.splitlines()[i:])
+            if after.count(".for") > 0 or after.count(".iter") > 0:
+                out.append(
+                    Finding(
+                        "REDUNDANT-COLLECT",
+                        str(path.relative_to(ROOT)),
+                        i,
+                        0,
+                        i,
+                        0,
+                        "intermediate collect; consider lazy iterator",
+                    )
                 )
-            )
     return out
 
 
@@ -2309,6 +2604,13 @@ def rule_error_code_consistency(path):
 
 def rule_type_inference_any(path):
     out = []
+    user_path = str(path.relative_to(ROOT))
+    # Exclude codegen/translator internal files unless user-facing.
+    if ("/backends/" in user_path or "/compiler/" in user_path
+            or "translator" in user_path or "codegen" in user_path):
+        # Only flag if the file is user-facing (under api/ or stdlib/)
+        if not (user_path.startswith("api/") or user_path.startswith("stdlib/")):
+            return out
     text = _read(path)
     for i, line in enumerate(text.splitlines(), 1):
         if ": Any" in line or ": any" in line or "Any =" in line:
@@ -2450,6 +2752,14 @@ def rule_ffi_ownership_leak(path):
 
 def rule_struct_padding(path):
     out = []
+    user_path = str(path.relative_to(ROOT))
+    # Only target C99/Zig/Rust struct layouts, not Python files.
+    if path.suffix == ".py":
+        return out
+    if not (user_path.endswith(".poly") or user_path.endswith(".rs")
+            or user_path.endswith(".c") or user_path.endswith(".zig")
+            or "/c99/" in user_path or "/rust/" in user_path or "/zig/" in user_path):
+        return out
     text = _read(path)
     if "struct " in text:
         for i, line in enumerate(text.splitlines(), 1):
@@ -2985,18 +3295,30 @@ def stateful_repl_fuzz(path):
 def concurrency_schedule_fuzz(path):
     out = []
     text = _read(path)
-    if "thread" in text.lower() or "async" in text:
-        out.append(
-            Finding(
-                "CONC-SCHED-FUZZ",
-                str(path.relative_to(ROOT)),
-                1,
-                0,
-                1,
-                0,
-                "concurrency schedule fuzz",
+    # Only fire for files that actually use async/concurrency primitives
+    # with scheduling constructs (not just any mention of thread/async).
+    if ("async " not in text and "await " not in text and "thread" not in text.lower()
+            and "spawn" not in text and "Mutex" not in text):
+        return out
+    # Require a concrete concurrency-scheduling construct.
+    has_sched = ("spawn(" in text or "join_all" in text or "select!" in text
+                 or "tokio::spawn" in text or "asyncio.gather" in text)
+    if not has_sched:
+        return out
+    for i, line in enumerate(text.splitlines(), 1):
+        if "spawn" in line or "join_all" in line or "select!" in line:
+            out.append(
+                Finding(
+                    "CONC-SCHED-FUZZ",
+                    str(path.relative_to(ROOT)),
+                    i,
+                    0,
+                    i,
+                    0,
+                    "concurrency schedule fuzz",
+                )
             )
-        )
+            break
     return out
 
 
@@ -3075,49 +3397,76 @@ def dead_code_eliminator(path):
     return out
 
 
+def _function_branches(text: str, func_name: str) -> int:
+    """Count branches within a single function definition."""
+    # Find function def and count its internal branches only
+    start = text.find("def " + func_name + "(")
+    if start == -1:
+        return 0
+    # Find the next top-level def or end of file
+    remaining = text[start + len(func_name) + 6:]
+    # crude: count until next def at module level
+    next_def = remaining.find("\ndef ")
+    func_body = remaining[:next_def] if next_def != -1 else remaining
+    return (
+        func_body.count("if ")
+        + func_body.count("for ")
+        + func_body.count("while ")
+        + func_body.count("match ")
+    )
+
+
 def complexity_guard(path):
     out = []
     text = _read(path)
-    # cyclomatic-ish: count branches
-    branches = (
-        text.count("if ")
-        + text.count("for ")
-        + text.count("while ")
-        + text.count("match ")
-    )
-    if branches > 20:
-        out.append(
-            Finding(
-                "COMPLEXITY-GUARD",
-                str(path.relative_to(ROOT)),
-                1,
-                0,
-                1,
-                0,
-                "high complexity (%d branches)" % branches,
+    # Find all top-level function names
+    import re as _re
+    funcs = _re.findall(r"^def (\w+)\\\(", text, _re.MULTILINE)
+    for fn in funcs:
+        branches = _function_branches(text, fn)
+        if branches > 10:
+            out.append(
+                Finding(
+                    "COMPLEXITY-GUARD",
+                    str(path.relative_to(ROOT)),
+                    text.index("def " + fn + "("),
+                    0,
+                    text.index("def " + fn + "(") + 1,
+                    0,
+                    "high complexity (%d branches in %s)" % (branches, fn),
+                )
             )
-        )
     return out
 
 
 def boolean_trap_detector(path):
     out = []
     text = _read(path)
+    # Require minimum confidence: boolean param with default + usage pattern
+    # not just any fn(bool) signature.
+    bool_fn_count = 0
     for i, line in enumerate(text.splitlines(), 1):
-        if re.search(r"def \w+\([^)]*bool[^)]*\)", line) or re.search(
-            r"fn \w+\([^)]*bool[^)]*\)", line
-        ):
-            out.append(
-                Finding(
-                    "BOOL-TRAP",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "boolean parameter trap",
+        if re.search(r"def \w+\([^)]*bool", line):
+            bool_fn_count += 1
+    if bool_fn_count < 1:
+        return out
+    # Now check each candidate with a stricter pattern
+    for i, line in enumerate(text.splitlines(), 1):
+        if re.search(r"def \w+\([^)]*bool[^)]*\)", line):
+            # Check that the bool param is actually used in a conditional
+            after = "\n".join(text.splitlines()[i:])
+            if re.search(r"\bif\b", after) or re.search(r"\bwhile\b", after):
+                out.append(
+                    Finding(
+                        "BOOL-TRAP",
+                        str(path.relative_to(ROOT)),
+                        i,
+                        0,
+                        i,
+                        0,
+                        "boolean parameter trap",
+                    )
                 )
-            )
     return out
 
 
@@ -3142,19 +3491,27 @@ def panic_to_result_migrator(path):
 def loop_to_iterator_idiomizer(path):
     out = []
     text = _read(path)
+    # Only fire when there is an actual loop->range->append pattern with
+    # moderate complexity; not every for+range is flagged.
+    for_loops = text.count("for ")
+    if for_loops < 1:
+        return out
     for i, line in enumerate(text.splitlines(), 1):
-        if "for " in line and "range(" in line and "append" in text:
-            out.append(
-                Finding(
-                    "LOOP-TO-ITER",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "loop can be iterator idiom",
+        if "for " in line and "range(" in line:
+            # Require an .append in the same function body.
+            after = "\n".join(text.splitlines()[i:])
+            if ".append" in after:
+                out.append(
+                    Finding(
+                        "LOOP-TO-ITER",
+                        str(path.relative_to(ROOT)),
+                        i,
+                        0,
+                        i,
+                        0,
+                        "loop can be iterator idiom",
+                    )
                 )
-            )
     return out
 
 
@@ -3295,27 +3652,14 @@ def audit_poly_file_domain4(path):
 
 
 def inline_suppression_comment(path):
-    out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if "noqa" in line or "nolint" in line or "allow(" in line:
-            out.append(
-                Finding(
-                    "INLINE-SUPPRESS",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "inline suppression comment",
-                )
-            )
-    return out
+    # INLINE-SUPPRESS is a suppression marker, not a finding.
+    # We no longer emit it; callers that previously consumed it
+    # should read the comment directly from source instead.
+    return []
 
 
 def audit_python_file_domain6(path):
     findings = []
-    findings += inline_suppression_comment(path)
     return findings
 
 
@@ -3413,18 +3757,24 @@ def large_binary_file_guard(path):
 def architecture_boundary_enforcer(path):
     out = []
     text = _read(path)
-    if "backends" in path.as_posix() and "import" in text and "stdlib" in text:
-        out.append(
-            Finding(
-                "ARCH-BOUNDARY",
-                str(path.relative_to(ROOT)),
-                1,
-                0,
-                1,
-                0,
-                "architecture boundary check",
+    # Only fire if there is a concrete cross-boundary import line,
+    # and report that specific line instead of a generic line-1 marker.
+    if "backends" not in path.as_posix():
+        return out
+    for i, line in enumerate(text.splitlines(), 1):
+        if "import" in line and "stdlib" in line:
+            out.append(
+                Finding(
+                    "ARCH-BOUNDARY",
+                    str(path.relative_to(ROOT)),
+                    i,
+                    0,
+                    i,
+                    0,
+                    "architecture boundary check",
+                )
             )
-        )
+            break
     return out
 
 

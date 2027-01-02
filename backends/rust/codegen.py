@@ -2247,6 +2247,9 @@ class RustCodegen:
         #: Functions whose `Result<T, E>` keeps its enum `E` in Rust instead of
         #: collapsing to `PyResult<T>`. Name -> emitted inner name.
         self._typed_result_names: dict[str, str] = {}
+        #: Top-level functions whose `&Vec<T>` parameter gets a slice wrapper;
+        #: internal calls must target the inner slice function by name.
+        self._slice_wrapper_names: dict[str, str] = {}
         #: Function name -> the enum it reports as its `Result` error.
         self._typed_result_errors: dict[str, str] = {}
         #: Set while emitting the arms of a `match` whose subject is a typed
@@ -2404,6 +2407,7 @@ class RustCodegen:
         self._payload_enum_names = set()
         self._enum_names = set()
         self._typed_result_names = {}
+        self._slice_wrapper_names = {}
         self._typed_result_errors = {}
         self._result_mode = "pyerr"
         self._match_error_type = None
@@ -2527,6 +2531,15 @@ class RustCodegen:
                     self._payload_enum_names.add(item.name)
 
         self._collect_typed_result_names(program)
+        for item in getattr(program, "items", []) or []:
+            if not isinstance(item, FnDecl) or item.is_async:
+                continue
+            if any(
+                isinstance(param.pattern, PatIdent)
+                and _is_immutable_ref_to(param.ty, "Vec")
+                for param in item.params
+            ):
+                self._slice_wrapper_names[item.name] = f"__polyglot_slice_{item.name}"
 
         # A `#[pyclass]` must only contain fields pyo3 can convert. Structs
         # that carry a non-convertible payload (such as `Json`) stay ordinary
@@ -5610,6 +5623,7 @@ class RustCodegen:
                 # inner name, not to the exported wrapper. A local binding of
                 # the same name is left alone: it shadows the function.
                 callee = self._typed_result_names.get(e.func.name, callee)
+                callee = self._slice_wrapper_names.get(e.func.name, callee)
             return f"{callee}({args})"
         if isinstance(e, MethodCall):
             if e.method in ROUND1_PYTHON_ONLY_METHODS:

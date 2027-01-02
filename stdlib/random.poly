@@ -1,4 +1,6 @@
 // std:random — deterministic Xoshiro256** generator.
+
+include!("std:math");
 //
 // The language has no `^`, `<<`, or `>>` operators, so XOR and shifts are
 // expressed through arithmetic that behaves identically on both backends.
@@ -98,12 +100,28 @@ impl Rng {
         (bits as f64) * (1.0 / 9007199254740992.0)
     }
 
+    pub fn uniform_f64(&mut self) -> f64 {
+        self.next_f64()
+    }
+
+    // Standard normal value via Box-Muller.
+    pub fn gauss_f64(&mut self) -> f64 {
+        let mut u1 = self.next_f64();
+        if u1 < 0.000000000001 { u1 = 0.000000000001; }
+        let u2 = self.next_f64();
+        let radius = match sqrt_f64(-2.0 * ln_f64(u1)) {
+            Ok(value) => value,
+            Err(_) => 0.0,
+        };
+        radius * cos_f64(2.0 * 3.141592653589793 * u2)
+    }
+
     fn next_bool(&mut self) -> bool {
         self.next_u64() % 2u64 == 1u64
     }
 
     // Uniform in `low..high`.
-    fn range_i64(&mut self, low: i64, high: i64) -> i64 {
+    pub fn range_i64(&mut self, low: i64, high: i64) -> i64 {
         if high <= low { return low; }
         let span = (high - low) as u64;
         let offset = self.next_u64() % span;

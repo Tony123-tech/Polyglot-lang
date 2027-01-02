@@ -68,6 +68,26 @@ def compile_error(re_module, source: str) -> str:
 # -- literals, concatenation, alternation ---------------------------------
 
 
+def test_posix_classes_inside_character_class(pattern, re_module):
+    assert not match(pattern, "[[:digit:]]+", "abc").is_some()
+    found = hit(pattern, "[[:digit:]]+", "123")
+    assert found.length() == 3
+    assert hit(pattern, "[[:alpha:]]+", "Abc").length() == 3
+    assert hit(pattern, "[[:alpha:]]+", "a1").length() == 1
+    assert hit(pattern, "[[:alnum:]_]+", "a_1").length() == 3
+    assert hit(pattern, "[[:upper:]]+", "ABC").length() == 3
+    assert hit(pattern, "[[:lower:]]+", "abc").length() == 3
+    assert hit(pattern, "[[:xdigit:]]+", "0aF").length() == 3
+    assert hit(pattern, "[[:space:]]+", " \t\n").length() == 3
+    assert hit(pattern, "[[:punct:]]+", "!@#").length() == 3
+    assert hit(pattern, "[[:word:]]+", "a_1").length() == 3
+    assert match(pattern, "[^[:digit:]]+", "abc").is_some()
+    assert match(pattern, "[[:digit:]a]+", "1a").is_some()
+    error = compile_error(re_module, "[[:bogus:]]")
+    assert "unknown POSIX class" in error
+    assert "unterminated POSIX" in compile_error(re_module, "[[:alpha]")
+
+
 def test_literal_is_anchored_for_re_match(pattern):
     assert hit(pattern, "abc", "abc").length() == 3
     assert match(pattern, "abc", "xabc").is_none()

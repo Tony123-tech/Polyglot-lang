@@ -184,6 +184,64 @@ impl NdArray {
         Ok(out)
     }
 
+    // Element-wise binary op with 2-D broadcasting: a size-1 axis is
+    // repeated to match the other operand. op: 0 add, 1 sub, 2 mul, 3 div.
+    fn broadcast_binary(&self, other: &NdArray, op: i64) -> Result<NdArray, String> {
+        let mut rows = self.rows;
+        if other.rows > rows { rows = other.rows; }
+        let mut cols = self.cols;
+        if other.cols > cols { cols = other.cols; }
+        if !(self.rows == rows || self.rows == 1) || !(other.rows == rows || other.rows == 1) {
+            return Err("broadcast: incompatible shapes".to_string());
+        }
+        if !(self.cols == cols || self.cols == 1) || !(other.cols == cols || other.cols == 1) {
+            return Err("broadcast: incompatible shapes".to_string());
+        }
+        let mut out = NdArray::zeros(rows, cols);
+        let mut i = 0;
+        while i < rows {
+            let mut j = 0;
+            while j < cols {
+                let sr = if self.rows == 1 { 0 } else { i };
+                let sc = if self.cols == 1 { 0 } else { j };
+                let orow = if other.rows == 1 { 0 } else { i };
+                let ocol = if other.cols == 1 { 0 } else { j };
+                let a = self.at(sr, sc);
+                let b = other.at(orow, ocol);
+                let value = if op == 0 {
+                    a + b
+                } else if op == 1 {
+                    a - b
+                } else if op == 2 {
+                    a * b
+                } else {
+                    if b == 0.0 { return Err("broadcast: division by zero".to_string()); }
+                    a / b
+                };
+                out.set(i, j, value);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        Ok(out)
+    }
+
+    fn add_broadcast(&self, other: &NdArray) -> Result<NdArray, String> {
+        self.broadcast_binary(other, 0)
+    }
+
+    fn sub_broadcast(&self, other: &NdArray) -> Result<NdArray, String> {
+        self.broadcast_binary(other, 1)
+    }
+
+    fn mul_broadcast(&self, other: &NdArray) -> Result<NdArray, String> {
+        self.broadcast_binary(other, 2)
+    }
+
+    fn div_broadcast(&self, other: &NdArray) -> Result<NdArray, String> {
+        self.broadcast_binary(other, 3)
+    }
+
     // Element-wise product (Hadamard), not a matrix product.
     fn mul(&self, other: &NdArray) -> Result<NdArray, String> {
         if self.rows != other.rows || self.cols != other.cols {

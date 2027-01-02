@@ -169,3 +169,45 @@ pub fn url_parse_query(query: String) -> Vec<Vec<String>> {
     }
     out
 }
+
+// Encode pairs as `k=v&k2=v2` without a leading `?`.
+pub fn url_build_query(pairs: Vec<Vec<String>>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for pair in pairs {
+        if pair.len() < 2 { continue; }
+        parts.push(format!(
+            "{}={}",
+            url_encode(pair[0].clone()),
+            url_encode(pair[1].clone())
+        ));
+    }
+    parts.join("&".to_string())
+}
+
+fn url_strip_edges(text: String, ch: String, leading: bool) -> String {
+    let chars = text.chars();
+    let mut start = 0;
+    let mut end = chars.len();
+    if leading {
+        while start < end && chars[start].to_string() == ch { start = start + 1; }
+    } else {
+        while end > start && chars[end - 1].to_string() == ch { end = end - 1; }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = start;
+    while i < end {
+        parts.push(chars[i].to_string());
+        i = i + 1;
+    }
+    parts.join("".to_string())
+}
+
+// Join a base URL, a path and optional query pairs.
+pub fn url_build(base: String, path: String, query: Vec<Vec<String>>) -> String {
+    let mut out = url_strip_edges(base, "/".to_string(), false);
+    let tail = url_strip_edges(path, "/".to_string(), true);
+    if tail != "" { out = format!("{}/{}", out, tail); }
+    let q = url_build_query(query);
+    if q != "" { out = format!("{}?{}", out, q); }
+    out
+}

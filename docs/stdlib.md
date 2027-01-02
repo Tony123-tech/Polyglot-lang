@@ -122,6 +122,33 @@ position, and an empty group no longer emits a jump. v0.1 patterns are unchanged
 `frequencies`, `max_pair`, `min_pair`, `count_if_positive_prefix`.
 
 
+## Gap-fill batch 3
+
+`re`: POSIX classes `[[:alpha:]]`, `[[:digit:]]`, `[[:alnum:]]`, `[[:upper:]]`,
+`[[:lower:]]`, `[[:xdigit:]]`, `[[:space:]]`, `[[:punct:]]`, `[[:word:]]`.
+`json_text`: `parse_at` and `parse_many` for incremental and multi-value input.
+`str_utils`: `grapheme_count`, `first_grapheme`, `graphemes`.
+`numpy`: `NdArray::add_broadcast`, `sub_broadcast`, `mul_broadcast`,
+`div_broadcast` (2-D size-1 axis broadcasting).
+
+## Gap-fill batch 2
+
+`str_utils`: `char_at`.
+`algo`: `sort_with` (custom comparator).
+`collections`: `SetI64::union_with`, `SetI64::intersect`, `SetI64::difference`.
+`iter`: `collect_vec`, `chunks_of`, `group_consecutive`.
+`url`: `url_build_query`, `url_build`.
+`time`: `DateTime::add_months`, `DateTime::add_days`, `DateTime::start_of_day`,
+public `days_in_month`.
+`random`: public `Rng::uniform_f64`, `Rng::range_i64`, `Rng::gauss_f64`.
+
+## Gap-fill batch 1
+
+`math`: `is_square_i64`, `abs_diff_f64`, `log_base_f64`, `f64_to_i64_ceil`.
+`str_utils`: `starts_with_ignore_case`, `ends_with_ignore_case`,
+`contains_ignore_case`, `is_alnum_text`.
+`algo`: `second_max`, `all_in_range`.
+
 ## `io`
 
 `io` is the byte-buffer and chunked-stream module. It has no traits and no

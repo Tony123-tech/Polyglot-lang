@@ -901,3 +901,46 @@ pub fn interleave_alternating(first: Iterator<i64>, second: Iterator<i64>) -> It
         i = i + 1;
     }
 }
+
+pub fn collect_vec(values: Iterator<i64>) -> Vec<i64> {
+    let mut out: Vec<i64> = [];
+    for value in values { out.push(value); }
+    out
+}
+
+pub fn chunks_of(values: Iterator<i64>, size: i64) -> Vec<Vec<i64>> {
+    let mut out: Vec<Vec<i64>> = [];
+    if size <= 0 { return out; }
+    let mut current: Vec<i64> = [];
+    for value in values {
+        current.push(value);
+        if (current.len() as i64) == size {
+            out.push(current);
+            current = [];
+        }
+    }
+    if !current.is_empty() { out.push(current); }
+    out
+}
+
+// Group adjacent equal values in first-seen order.
+pub fn group_consecutive(values: Iterator<i64>) -> Vec<Vec<i64>> {
+    let mut out: Vec<Vec<i64>> = [];
+    let mut current: Vec<i64> = [];
+    let mut have = false;
+    let mut last: i64 = 0;
+    for value in values {
+        if !have || value == last {
+            current.push(value);
+            last = value;
+            have = true;
+        } else {
+            out.push(current);
+            current = [];
+            current.push(value);
+            last = value;
+        }
+    }
+    if !current.is_empty() { out.push(current); }
+    out
+}

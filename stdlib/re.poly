@@ -377,6 +377,52 @@ fn re_class_char(chars: Vec<char>, at: i64, place: String) -> Result<(String, i6
     return Ok((value.to_string(), at + 1));
 }
 
+fn re_posix_ranges(name: String) -> Result<Vec<Vec<String>>, String> {
+    if name == "alpha" {
+        return Ok(vec![vec!["a".to_string(), "z".to_string()], vec!["A".to_string(), "Z".to_string()]]);
+    }
+    if name == "digit" {
+        return Ok(vec![vec!["0".to_string(), "9".to_string()]]);
+    }
+    if name == "alnum" {
+        return Ok(vec![vec!["0".to_string(), "9".to_string()], vec!["A".to_string(), "Z".to_string()], vec!["a".to_string(), "z".to_string()]]);
+    }
+    if name == "upper" {
+        return Ok(vec![vec!["A".to_string(), "Z".to_string()]]);
+    }
+    if name == "lower" {
+        return Ok(vec![vec!["a".to_string(), "z".to_string()]]);
+    }
+    if name == "xdigit" {
+        return Ok(vec![vec!["0".to_string(), "9".to_string()], vec!["A".to_string(), "F".to_string()], vec!["a".to_string(), "f".to_string()]]);
+    }
+    if name == "space" {
+        return Ok(vec![
+            vec![" ".to_string(), " ".to_string()],
+            vec!["\t".to_string(), "\t".to_string()],
+            vec!["\n".to_string(), "\n".to_string()],
+            vec!["\r".to_string(), "\r".to_string()],
+        ]);
+    }
+    if name == "punct" {
+        return Ok(vec![
+            vec!["!".to_string(), "/".to_string()],
+            vec![":".to_string(), "@".to_string()],
+            vec!["[".to_string(), "`".to_string()],
+            vec!["{".to_string(), "~".to_string()],
+        ]);
+    }
+    if name == "word" {
+        return Ok(vec![
+            vec!["0".to_string(), "9".to_string()],
+            vec!["A".to_string(), "Z".to_string()],
+            vec!["_".to_string(), "_".to_string()],
+            vec!["a".to_string(), "z".to_string()],
+        ]);
+    }
+    Err("compile: unknown POSIX class [:{}:]".to_string().replace("{}", name).to_string())
+}
+
 // Scans `[...]`, starting at the `[`. Ranges are checked here rather than at
 // match time, so a backwards range is a `compile:` error and not a class that
 // silently matches nothing.
@@ -424,6 +470,35 @@ fn re_scan_class(chars: Vec<char>, start: i64) -> Result<ReClassScan, String> {
             closed = true;
             i = i + 1;
             break;
+        }
+        if chars[i as usize] == '[' && i + 1 < count && chars[(i + 1) as usize] == ':' {
+            let mut j = i + 2;
+            let mut found = false;
+            while j + 1 < count {
+                if chars[j as usize] == ':' && chars[(j + 1) as usize] == ']' {
+                    found = true;
+                    break;
+                }
+                j = j + 1;
+            }
+            if !found {
+                return Err("compile: unterminated POSIX character class".to_string());
+            }
+            let mut name_parts: Vec<String> = Vec::new();
+            let mut k = i + 2;
+            while k < j {
+                name_parts.push(chars[k as usize].to_string());
+                k = k + 1;
+            }
+            let ranges = re_posix_ranges(name_parts.join("".to_string()))?;
+            let mut r = 0;
+            while r < ranges.len() as i64 {
+                los.push(ranges[r as usize][0].clone());
+                his.push(ranges[r as usize][1].clone());
+                r = r + 1;
+            }
+            i = j + 2;
+            continue;
         }
         if chars[i as usize] == '\\' {
             if i + 1 < count {

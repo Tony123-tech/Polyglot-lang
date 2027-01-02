@@ -592,6 +592,43 @@ pub fn parse(text: String) -> Result<Json, String> {
     return Ok(value);
 }
 
+// Read one JSON value starting at or after `offset`. Returns the value and the
+// offset just past it, so a caller can stream through a buffer a value at a time.
+pub fn parse_at(text: String, offset: i64) -> Result<(Json, i64), String> {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    if offset < 0 || offset > total {
+        return Err("json: offset out of range".to_string());
+    }
+    let mut parser = Parser { chars: chars, pos: offset, depth: 0 };
+    parser.skip_ws();
+    if parser.eof() {
+        return Err(parser.fail("expected a value, found end of input".to_string()));
+    }
+    let value = parser.parse_value()?;
+    let end = parser.pos;
+    Ok((value, end))
+}
+
+// Read every whitespace-separated JSON value in a text (for example JSON Lines).
+pub fn parse_many(text: String) -> Result<Vec<Json>, String> {
+    let chars = text.chars();
+    let total = chars.len() as i64;
+    let mut out: Vec<Json> = Vec::new();
+    let mut pos = 0;
+    while pos < total {
+        let mut parser = Parser { chars: chars.clone(), pos: pos, depth: 0 };
+        parser.skip_ws();
+        if parser.eof() {
+            break;
+        }
+        let value = parser.parse_value()?;
+        out.push(value);
+        pos = parser.pos;
+    }
+    Ok(out)
+}
+
 // Write a value back out: compact, keys in document order, numbers verbatim.
 pub fn stringify(value: Json) -> String {
     let parts = jt_render(value, Vec::new());

@@ -99,5 +99,59 @@ def test_unused_mut_param_skips_self_and_strings(tmp_path):
     assert len(mod.unused_mut_param_demotion(p)) == 1
 
 
+def test_poly_redundant_clone_does_not_fix_when_value_used_later(tmp_path):
+    original = "let mut out = values.clone();\nlet x = values.len();\n"
+    p = tmp_path / "x.poly"
+    p.write_text(original, encoding="utf-8")
+    finding = mod.Finding("POLY-REDUNDANT-CLONE", str(p), 1, 0, 1, 0, "m")
+    assert mod.try_fix_redundant_clone(p, finding) is False
+    assert p.read_text(encoding="utf-8") == original
+
+    p2 = tmp_path / "y.poly"
+    p2.write_text(original, encoding="utf-8")
+    fixer = mod.CompilerCodeFixer()
+    assert fixer.fix_redundant_clone(p2) is False
+    assert p2.read_text(encoding="utf-8") == original
+
+
+def test_ast_index_base_does_not_produce_invalid_syntax(tmp_path, monkeypatch):
+    (tmp_path / "api").mkdir()
+    p = tmp_path / "api" / "x.py"
+    original = "import os\nvalue = obj.base\n"
+    p.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    fixer = mod.CompilerCodeFixer()
+    fixer.fix_ast_base("api")
+    import ast as _ast
+
+    _ast.parse(p.read_text(encoding="utf-8"))
+
+
+def test_anti_oscillation_guard_disables_repeated_rollback():
+    guard = mod.AntiOscillationGuard(threshold=3, cooldown=10)
+    for _ in range(3):
+        guard.record_rollback("POLY-REDUNDANT-CLONE", "x.poly")
+    assert guard.is_disabled("POLY-REDUNDANT-CLONE", "x.poly")
+
+
+def test_allowlist_does_not_hide_fixable_finding():
+    fixable = mod.Finding("POLY-REDUNDANT-CLONE", "a.poly", 1, 0, 1, 0, "m")
+    warning = mod.Finding("SOME-WARNING", "a.poly", 1, 0, 1, 0, "m")
+    allow = {"POLY-REDUNDANT-CLONE"}
+    out = mod.apply_allowlist([fixable, warning], allow)
+    # fixable finding stays visible even when its rule is allowlisted
+    assert any(f.rule == "POLY-REDUNDANT-CLONE" for f in out)
+
+    allow2 = {"SOME-WARNING"}
+    out2 = mod.apply_allowlist([fixable, warning], allow2)
+    # warning suppressed, fixable untouched
+    assert any(f.rule == "POLY-REDUNDANT-CLONE" for f in out2)
+    assert not any(f.rule == "SOME-WARNING" for f in out2)
+
+    explicit = {("POLY-REDUNDANT-CLONE", "a.poly")}
+    out3 = mod.apply_allowlist([fixable], explicit)
+    assert out3 == []
+
+
 
 
