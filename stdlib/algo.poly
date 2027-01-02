@@ -503,6 +503,18 @@ pub fn sum_f64(values: Vec<f64>) -> f64 {
     total
 }
 
+// Mean of the f64 values; None on the empty vector.
+pub fn mean_value_f64(values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() { return None; }
+    let mut total: f64 = 0.0;
+    let mut i = 0;
+    while i < values.len() {
+        total = total + values[i];
+        i = i + 1;
+    }
+    Some(total / (values.len() as f64))
+}
+
 // Median element (lower median for an even-length input): the element at
 // position `len/2` in the sorted copy. Returns None on the empty vector.
 pub fn median_i64(values: Vec<i64>) -> Option<i64> {
