@@ -1062,6 +1062,18 @@ def test_stdlib_growth_native_backend(native_ns):
     assert counter.keys() == ["y"]
 
     # New helpers parity smoke
+    assert native_ns["is_square_i64"](16) is True
+    assert native_ns["is_square_i64"](15) is False
+    assert native_ns["abs_diff_f64"](1.5, 4.0) == 2.5
+    assert abs(native_ns["log_base_f64"](8.0, 2.0) - 3.0) < 1e-9
+    assert native_ns["f64_to_i64_ceil"](-1.2) == -1
+    assert native_ns["starts_with_ignore_case"]("Hello", "he") is True
+    assert native_ns["ends_with_ignore_case"]("Hello", "LO") is True
+    assert native_ns["contains_ignore_case"]("Hello", "ELL") is True
+    assert native_ns["is_alnum_text"]("a1B") is True
+    assert native_ns["second_max"]([1, 3, 2]) == 2
+    assert native_ns["second_max"]([5, 5]) is None
+    assert native_ns["all_in_range"]([1, 5, 3], 1, 5) is True
     assert native_ns["min3_i64"](1, 2, 3) == 1
     assert native_ns["max3_i64"](1, 2, 3) == 3
     assert native_ns["saturating_add_i64"](9223372036854775807, 1) == 9223372036854775807

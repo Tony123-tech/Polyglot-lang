@@ -645,3 +645,30 @@ pub fn partition_text(text: String, sep: String) -> (String, String) {
 pub fn count_occurrences_str(text: String, needle: String) -> i64 {
     count_substring(text, needle)
 }
+
+pub fn starts_with_ignore_case(text: String, prefix: String) -> bool {
+    to_lower(text).starts_with(to_lower(prefix))
+}
+
+pub fn ends_with_ignore_case(text: String, suffix: String) -> bool {
+    to_lower(text).ends_with(to_lower(suffix))
+}
+
+pub fn contains_ignore_case(text: String, needle: String) -> bool {
+    to_lower(text).contains(to_lower(needle))
+}
+
+pub fn is_alnum_text(text: String) -> bool {
+    if text.is_empty() { return false; }
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        let digit = c >= "0" && c <= "9";
+        let lower = c >= "a" && c <= "z";
+        let upper = c >= "A" && c <= "Z";
+        if !digit && !lower && !upper { return false; }
+        i = i + 1;
+    }
+    true
+}

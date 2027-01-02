@@ -181,3 +181,40 @@ def test_algo_edge_empty(tmp_path: Path):
     assert ns["sort_descending"]([]) == []
     assert ns["running_sum"]([]) == []
 
+
+def test_gap_batch_math_str_algo(tmp_path: Path):
+    math = _ns(tmp_path, "math")
+    assert math["is_square_i64"](0) is True
+    assert math["is_square_i64"](16) is True
+    assert math["is_square_i64"](15) is False
+    assert math["is_square_i64"](-4) is False
+    assert math["abs_diff_f64"](1.5, 4.0) == 2.5
+    assert math["abs_diff_f64"](4.0, 1.5) == 2.5
+    assert abs(math["log_base_f64"](8.0, 2.0) - 3.0) < 1e-9
+    assert math["log_base_f64"](8.0, 1.0) == 0.0
+    assert math["log_base_f64"](-1.0, 2.0) == 0.0
+    assert math["f64_to_i64_ceil"](1.2) == 2
+    assert math["f64_to_i64_ceil"](-1.2) == -1
+    assert math["f64_to_i64_ceil"](2.0) == 2
+
+    st = _ns(tmp_path, "str_utils")
+    assert st["starts_with_ignore_case"]("Hello", "he") is True
+    assert st["starts_with_ignore_case"]("Hello", "lo") is False
+    assert st["ends_with_ignore_case"]("Hello", "LO") is True
+    assert st["ends_with_ignore_case"]("Hello", "he") is False
+    assert st["contains_ignore_case"]("Hello", "ELL") is True
+    assert st["contains_ignore_case"]("Hello", "xyz") is False
+    assert st["is_alnum_text"]("a1B") is True
+    assert st["is_alnum_text"]("a-1") is False
+    assert st["is_alnum_text"]("") is False
+
+    algo = _ns(tmp_path, "algo")
+    assert algo["second_max"]([1, 3, 2]).unwrap() == 2
+    assert algo["second_max"]([5, 5, 1]).unwrap() == 1
+    assert algo["second_max"]([5, 5]).is_none()
+    assert algo["second_max"]([7]).is_none()
+    assert algo["second_max"]([]).is_none()
+    assert algo["all_in_range"]([1, 5, 3], 1, 5) is True
+    assert algo["all_in_range"]([1, 6], 1, 5) is False
+    assert algo["all_in_range"]([], 1, 5) is True
+

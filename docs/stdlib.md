@@ -122,6 +122,13 @@ position, and an empty group no longer emits a jump. v0.1 patterns are unchanged
 `frequencies`, `max_pair`, `min_pair`, `count_if_positive_prefix`.
 
 
+## Gap-fill batch 1
+
+`math`: `is_square_i64`, `abs_diff_f64`, `log_base_f64`, `f64_to_i64_ceil`.
+`str_utils`: `starts_with_ignore_case`, `ends_with_ignore_case`,
+`contains_ignore_case`, `is_alnum_text`.
+`algo`: `second_max`, `all_in_range`.
+
 ## `io`
 
 `io` is the byte-buffer and chunked-stream module. It has no traits and no
