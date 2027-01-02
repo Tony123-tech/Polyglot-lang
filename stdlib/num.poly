@@ -124,3 +124,24 @@ pub fn num_pow(base: i64, exponent: i64) -> Option<i64> {
     }
     Some(result)
 }
+
+// Euclidean remainder: a non-negative value in [0, |b|). None when b is 0,
+// matching Rust `i64::rem_euclid`.
+pub fn num_rem_euclid(a: i64, b: i64) -> Option<i64> {
+    if b == 0 { return None; }
+    let d = if b < 0 { -b } else { b };
+    let mut r = a % b;
+    if r < 0 { r = r + d; }
+    Some(r)
+}
+
+// Euclidean quotient: (a - rem_euclid(a, b)) / b. None when b is 0, matching
+// Rust `i64::div_euclid`.
+pub fn num_div_euclid(a: i64, b: i64) -> Option<i64> {
+    if b == 0 { return None; }
+    let r = num_rem_euclid(a, b);
+    match r {
+        Some(v) => Some((a - v) / b),
+        None => None,
+    }
+}
