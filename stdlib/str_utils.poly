@@ -230,6 +230,19 @@ pub fn is_alnum_text(text: String) -> bool {
     true
 }
 
+// True when non-empty and every character is a whitespace (space, tab, LF, CR).
+pub fn is_space_text(text: String) -> bool {
+    if text.is_empty() { return false; }
+    let chars = text.chars();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].to_string();
+        if c != " " && c != "\t" && c != "\n" && c != "\r" { return false; }
+        i = i + 1;
+    }
+    true
+}
+
 // First occurrence as a character index, not a byte offset.
 pub fn find_char_index(text: String, needle: String) -> Option<i64> {
     let found = text.find(needle);
