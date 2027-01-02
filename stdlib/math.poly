@@ -129,6 +129,30 @@ pub fn clamp_f64(x: f64, low: f64, high: f64) -> f64 {
     x
 }
 
+// Largest integer not greater than x. The i64 cast truncates toward zero, so a
+// negative non-integer steps down one.
+pub fn floor_f64(x: f64) -> f64 {
+    let t = (x as i64) as f64;
+    if x < t { t - 1.0 } else { t }
+}
+
+// Smallest integer not less than x. The i64 cast truncates toward zero, so a
+// positive non-integer steps up one.
+pub fn ceil_f64(x: f64) -> f64 {
+    let t = (x as i64) as f64;
+    if x > t { t + 1.0 } else { t }
+}
+
+// Nearest integer, rounding halves away from zero. NaN and infinity keep the
+// cast boundary behavior defined by the runtime.
+pub fn round_f64(x: f64) -> f64 {
+    if x >= 0.0 {
+        ((x + 0.5) as i64) as f64
+    } else {
+        ((x - 0.5) as i64) as f64
+    }
+}
+
 // -1, 0 or 1: the sign of an integer, with zero keeping its own sign.
 pub fn sign_i64(x: i64) -> i64 {
     if x < 0 { return -1; }
