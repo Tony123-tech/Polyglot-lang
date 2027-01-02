@@ -113,6 +113,13 @@ def test_is_alnum_text_matches_model(tmp_path) -> None:
         assert f(value) == value.isalnum()
 
 
+def test_is_space_text_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["is_space_text"]
+    for value in [" ", "\t\n", "a", "", "a b", "\r"]:
+        assert f(value) == value.isspace()
+
+
 # ---------------------------------------------------------------------------
 # Lane probes
 # ---------------------------------------------------------------------------
