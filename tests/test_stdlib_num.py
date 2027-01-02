@@ -112,6 +112,76 @@ def test_euclid_matches_model(tmp_path) -> None:
     assert div(10, 0).is_none()
 
 
+def test_num_sign_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:num")
+    f = ns["num_sign"]
+    for value, expected in [(-3, -1), (3, 1), (0, 0), (-1, -1), (1, 1)]:
+        assert f(value) == expected
+
+
+def test_num_is_even_odd_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:num")
+    evens, odds = ns["num_is_even"], ns["num_is_odd"]
+    for value in [-4, -3, 0, 1, 2, 7, 8]:
+        assert evens(value) == (value % 2 == 0)
+        assert odds(value) == (value % 2 != 0)
+
+
+def test_num_is_power_of_two_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:num")
+    f = ns["num_is_power_of_two"]
+    for value in [0, 1, 2, 3, 4, 6, 8, 15, 16, -3]:
+        expected = value > 0 and (value & (value - 1)) == 0
+        assert f(value) == expected
+
+
+def test_num_div_ceil_matches_source_semantics(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:num")
+    f = ns["num_div_ceil"]
+    # Source rounds toward positive infinity for a non-negative dividend and
+    # divides toward zero otherwise; a non-positive divisor returns 0.
+    assert f(7, 3) == 3
+    assert f(6, 3) == 2
+    assert f(-7, 3) == -2
+    assert f(-6, 3) == -2
+    assert f(0, 3) == 0
+    assert f(7, -2) == 0
+    assert f(-7, -2) == 0
+
+
+def test_num_clamp_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:num")
+    f = ns["num_clamp"]
+    for value, low, high, expected in [
+        (15, 0, 10, 10),
+        (-1, 0, 10, 0),
+        (5, 0, 10, 5),
+        (0, 2, 9, 2),
+    ]:
+        assert f(value, low, high) == expected
+
+
+def test_num_abs_diff_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:num")
+    f = ns["num_abs_diff"]
+    for a, b in [(7, 3), (3, 7), (0, 5), (-4, 4), (5, 5)]:
+        assert f(a, b) == abs(a - b)
+
+
+def test_num_next_power_of_two_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:num")
+    f = ns["num_next_power_of_two"]
+    for value in [0, 1, 2, 3, 4, 7, 8, 15, 16, -3]:
+        if value <= 1:
+            expected = 1
+        else:
+            p = 1
+            while p < value:
+                p *= 2
+            expected = p
+        assert f(value) == expected
+
+
 # ---------------------------------------------------------------------------
 # Lane probes
 # ---------------------------------------------------------------------------
