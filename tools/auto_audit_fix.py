@@ -1203,27 +1203,46 @@ class CompilerCodeFixer:
             for p in (ROOT / base).rglob("*.py"):
                 if any(part in EXCLUDE_DIRS for part in p.parts):
                     continue
+                rel = str(p.relative_to(ROOT))
+                if self.anti_oscillation.is_disabled("AST-INDEX-BASE", rel):
+                    continue
                 if not self._guard(p):
                     continue
                 original = p.read_text(encoding="utf-8")
-                # Only rewrite attribute access named base on Index-like targets heuristic:
-                # replace .base with getattr(...)
                 import re as _re
 
-                new_text = _re.sub(
-                    r"(\w+)\.base\b",
-                    lambda m: (
-                        'getattr(%s, "receiver", getattr(%s, "base", %s))'
-                        % (m.group(1), m.group(1), m.group(1))
-                    ),
-                    original,
-                )
+                lines = original.splitlines(keepends=True)
+                new_lines = []
+                changed = False
+                for line in lines:
+                    if line.lstrip().startswith(("import ", "from ")):
+                        new_lines.append(line)
+                        continue
+                    new_line = _re.sub(
+                        r"(\w+)\.base\b",
+                        lambda m: (
+                            'getattr(%s, "receiver", getattr(%s, "base", %s))'
+                            % (m.group(1), m.group(1), m.group(1))
+                        ),
+                        line,
+                    )
+                    if new_line != line:
+                        changed = True
+                    new_lines.append(new_line)
+                new_text = "".join(new_lines)
                 if new_text == original:
+                    continue
+                # validate resulting source before writing
+                try:
+                    ast.parse(new_text)
+                except SyntaxError:
+                    log_text(f"AST-INDEX-BASE skip (invalid syntax): {p}")
                     continue
                 p.write_text(new_text, encoding="utf-8")
                 ok, reason = atomic_verify(p, original)
                 if not ok:
                     atomic_rollback(p, original, "AST-INDEX-BASE", reason)
+                    self.anti_oscillation.record_rollback("AST-INDEX-BASE", rel)
                     self.demoted.add("AST-INDEX-BASE")
                     return fixed
                 fixed += 1
