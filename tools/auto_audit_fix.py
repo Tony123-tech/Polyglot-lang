@@ -175,6 +175,77 @@ class AntiOscillationGuard:
 OscillationGuard = AntiOscillationGuard
 OSCILLATION_GUARD = AntiOscillationGuard()
 
+
+FIXABLE_RULES = frozenset(
+    {"AB-079", "POLY-REDUNDANT-CLONE", "AST-INDEX-BASE", "STRING-PUSH"}
+)
+
+
+def is_fixable_rule(rule: str) -> bool:
+    return rule in FIXABLE_RULES
+
+
+def load_allowlist(path) -> set:
+    if path is None:
+        return set()
+    try:
+        p = Path(path)
+    except TypeError:
+        return set(path) if isinstance(path, (set, list, tuple)) else set()
+    if not p.exists():
+        return set()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return set()
+    result: set = set()
+    if isinstance(data, list):
+        for entry in data:
+            if isinstance(entry, dict):
+                result.add((entry.get("rule", ""), entry.get("path", "")))
+            elif isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                result.add((entry[0], entry[1]))
+            elif isinstance(entry, str):
+                result.add(entry)
+    elif isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(v, (list, tuple)):
+                for item in v:
+                    result.add((k, item) if isinstance(item, str) else item)
+            else:
+                result.add(k)
+    return result
+
+
+def apply_allowlist(findings, allowlist=None, keep_fixable: bool = True):
+    if allowlist is None:
+        allow = set()
+    elif isinstance(allowlist, (set, list, tuple)):
+        allow = set(allowlist)
+    elif isinstance(allowlist, (str, Path)):
+        allow = load_allowlist(allowlist)
+    else:
+        allow = set(allowlist)
+    if not allow:
+        return list(findings)
+    suppressed_rules = {x for x in allow if isinstance(x, str)}
+    suppressed_pairs = {x for x in allow if isinstance(x, tuple)}
+    out: list = []
+    for f in findings:
+        if (getattr(f, "rule", None), getattr(f, "path", None)) in suppressed_pairs:
+            continue
+        if getattr(f, "rule", None) in suppressed_rules:
+            if keep_fixable and is_fixable_rule(getattr(f, "rule", "")):
+                out.append(f)
+                continue
+            continue
+        out.append(f)
+    return out
+
+
+filter_allowlist = apply_allowlist
+allowlist_filter = apply_allowlist
+
 # ---------- logging ----------
 
 
@@ -1343,7 +1414,10 @@ def apply_ab079_fix(path: Path) -> bool:
 
 
 def audit_once(
-    staged_only: bool = False, only_rules: set[str] | None = None, dry_run: bool = False
+    staged_only: bool = False,
+    only_rules: set[str] | None = None,
+    dry_run: bool = False,
+    allowlist=None,
 ) -> list[Finding]:
     cache = load_cache()
     targets = _all_target_files(staged_only=staged_only)
@@ -1397,6 +1471,9 @@ def audit_once(
     # filter by --only
     if only_rules:
         all_findings = [f for f in all_findings if f.rule in only_rules]
+
+    # allowlist: suppress known false positives, but keep fixable findings visible
+    all_findings = apply_allowlist(all_findings, allowlist, keep_fixable=True)
 
     # fingerprint dedup
     new_findings = []
