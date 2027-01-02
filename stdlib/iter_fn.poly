@@ -15,3 +15,19 @@ pub fn fold(values: Iterator<i64>, start: i64, step: fn(i64, i64) -> i64) -> i64
     }
     acc
 }
+
+// Apply `f` to every value and yield the results in order.
+pub fn map(values: Iterator<i64>, f: fn(i64) -> i64) -> Iterator<i64> {
+    for value in values {
+        yield f(value);
+    }
+}
+
+// Keep only the values for which `p` returns true; others are skipped.
+pub fn filter(values: Iterator<i64>, p: fn(i64) -> bool) -> Iterator<i64> {
+    for value in values {
+        if p(value) {
+            yield value;
+        }
+    }
+}
