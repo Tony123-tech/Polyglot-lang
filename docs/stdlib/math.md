@@ -25,6 +25,7 @@ std:math — integer and floating-point helpers.
 - `fract_f64` (fn)
 - `copysign_f64` (fn)
 - `sign_i64` (fn)
+- `sign_f64` (fn)
 - `is_even` (fn)
 - `is_odd` (fn)
 - `factorial` (fn)
