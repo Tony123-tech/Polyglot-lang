@@ -1074,6 +1074,23 @@ def test_stdlib_growth_native_backend(native_ns):
     assert native_ns["second_max"]([1, 3, 2]) == 2
     assert native_ns["second_max"]([5, 5]) is None
     assert native_ns["all_in_range"]([1, 5, 3], 1, 5) is True
+    assert native_ns["char_at"]("h\u00e9\u00e9", 1) == "\u00e9"
+    assert native_ns["char_at"]("abc", 5) == ""
+    set_left = native_ns["SetI64"]()
+    set_left.insert(1)
+    set_left.insert(2)
+    set_right = native_ns["SetI64"]()
+    set_right.insert(2)
+    set_right.insert(3)
+    assert set_left.union_with(set_right).to_vec() == [1, 2, 3]
+    assert set_left.intersect(set_right).to_vec() == [2]
+    assert set_left.difference(set_right).to_vec() == [1]
+    rng = native_ns["seed_rng"](42)
+    u = rng.uniform_f64()
+    assert 0.0 <= u < 1.0
+    g = rng.gauss_f64()
+    assert isinstance(g, float)
+    assert 5 <= rng.range_i64(5, 6) < 6
     assert native_ns["min3_i64"](1, 2, 3) == 1
     assert native_ns["max3_i64"](1, 2, 3) == 3
     assert native_ns["saturating_add_i64"](9223372036854775807, 1) == 9223372036854775807

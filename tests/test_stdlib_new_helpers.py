@@ -218,3 +218,55 @@ def test_gap_batch_math_str_algo(tmp_path: Path):
     assert algo["all_in_range"]([1, 6], 1, 5) is False
     assert algo["all_in_range"]([], 1, 5) is True
 
+
+def test_gap_batch_safe_items(tmp_path: Path):
+    st = _ns(tmp_path, "str_utils")
+    assert st["char_at"]("héé", 1) == "é"
+    assert st["char_at"]("abc", 0) == "a"
+    assert st["char_at"]("abc", -1) == ""
+    assert st["char_at"]("abc", 3) == ""
+    assert st["char_at"]("", 0) == ""
+
+    algo = _ns(tmp_path, "algo")
+    less = lambda a, b: a < b
+    greater = lambda a, b: a > b
+    assert algo["sort_with"]([3, 1, 2], less) == [1, 2, 3]
+    assert algo["sort_with"]([3, 1, 2], greater) == [3, 2, 1]
+    assert algo["sort_with"]([], less) == []
+
+    coll = _ns(tmp_path, "collections")
+    left = coll["SetI64"]([])
+    left.insert(1)
+    left.insert(2)
+    right = coll["SetI64"]([])
+    right.insert(2)
+    right.insert(3)
+    assert left.union_with(right).to_vec() == [1, 2, 3]
+    assert left.intersect(right).to_vec() == [2]
+    assert left.difference(right).to_vec() == [1]
+    assert left.difference(coll["SetI64"]([])).to_vec() == [1, 2]
+
+    url = _ns(tmp_path, "url")
+    assert url["url_build_query"]([["a b", "c&d"], ["x", "1"]]) == "a%20b=c%26d&x=1"
+    assert url["url_build_query"]([]) == ""
+    assert url["url_build"]("https://x.test/", "/p", [["a", "1"]]) == "https://x.test/p?a=1"
+    assert url["url_build"]("https://x.test", "", []) == "https://x.test"
+
+    rnd = _ns(tmp_path, "random")
+    rng = rnd["seed_rng"](42)
+    u = rng.uniform_f64()
+    assert 0.0 <= u < 1.0
+    g = rng.gauss_f64()
+    assert isinstance(g, float)
+    assert rng.gauss_f64() != g
+    assert 5 <= rng.range_i64(5, 6) < 6
+    rng2 = rnd["seed_rng"](42)
+    assert rng2.uniform_f64() == u
+
+    it = _ns(tmp_path, "iter")
+    assert it["collect_vec"]([1, 2, 3]) == [1, 2, 3]
+    assert it["chunks_of"]([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]
+    assert it["chunks_of"]([1, 2], 0) == []
+    assert it["group_consecutive"]([1, 1, 2, 2, 2, 1]) == [[1, 1], [2, 2, 2], [1]]
+    assert it["group_consecutive"]([]) == []
+

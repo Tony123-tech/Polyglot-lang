@@ -100,6 +100,33 @@ def test_time_instant_monotonic(tmp_path: Path) -> None:
     )
 
 
+def test_time_calendar_month_and_day_helpers(tmp_path: Path) -> None:
+    _expect(
+        'include!("std:time");\n'
+        "fn main() -> i64 {\n"
+        "let jan = DateTime::from_ymd_hms(2024, 1, 31, 12, 0, 0).unwrap();\n"
+        "let feb = jan.add_months(1).unwrap();\n"
+        'println!("{}-{}-{}", feb.year(), feb.month(), feb.day());\n'
+        "let leap = DateTime::from_ymd_hms(2024, 2, 29, 0, 0, 0).unwrap();\n"
+        "let back = leap.add_months(-12).unwrap();\n"
+        'println!("{}-{}-{}", back.year(), back.month(), back.day());\n'
+        "let d = DateTime::from_ymd_hms(2024, 3, 1, 23, 30, 0).unwrap();\n"
+        "let next = d.add_days(1).unwrap();\n"
+        'println!("{}-{}-{}", next.year(), next.month(), next.day());\n'
+        "let start = d.start_of_day();\n"
+        'println!("{}", start.hour() * 60 + start.minute());\n'
+        "let off = DateTime::from_ymd_hms(2024, 1, 31, 1, 0, 0).unwrap().with_offset(120).unwrap();\n"
+        "let shifted = off.add_months(1).unwrap();\n"
+        'println!("{}", shifted.hour());\n'
+        "println!(\"{}\", days_in_month(2024, 2));\n"
+        "println!(\"{}\", days_in_month(2023, 2));\n"
+        "println!(\"{}\", days_in_month(2024, 13));\n"
+        "0\n}\n",
+        tmp_path,
+        ["2024-2-29", "2023-2-28", "2024-3-2", "0", "3", "29", "28", "0"],
+    )
+
+
 def test_time_duration_checked_arithmetic_ok(tmp_path: Path) -> None:
     _expect(
         'include!("std:time");\n'

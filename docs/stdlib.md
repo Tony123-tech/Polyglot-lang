@@ -122,6 +122,17 @@ position, and an empty group no longer emits a jump. v0.1 patterns are unchanged
 `frequencies`, `max_pair`, `min_pair`, `count_if_positive_prefix`.
 
 
+## Gap-fill batch 2
+
+`str_utils`: `char_at`.
+`algo`: `sort_with` (custom comparator).
+`collections`: `SetI64::union_with`, `SetI64::intersect`, `SetI64::difference`.
+`iter`: `collect_vec`, `chunks_of`, `group_consecutive`.
+`url`: `url_build_query`, `url_build`.
+`time`: `DateTime::add_months`, `DateTime::add_days`, `DateTime::start_of_day`,
+public `days_in_month`.
+`random`: public `Rng::uniform_f64`, `Rng::range_i64`, `Rng::gauss_f64`.
+
 ## Gap-fill batch 1
 
 `math`: `is_square_i64`, `abs_diff_f64`, `log_base_f64`, `f64_to_i64_ceil`.

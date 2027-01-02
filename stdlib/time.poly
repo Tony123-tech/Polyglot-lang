@@ -304,6 +304,42 @@ impl DateTime {
         DateTime { timestamp_ms: self.timestamp_ms + dur.as_millis(), offset_mins: self.offset_mins }
     }
 
+    // Add calendar months in local time. The day is clamped to the target
+    // month's length (31 January + 1 month is 28/29 February).
+    pub fn add_months(&self, months: i64) -> Result<DateTime, TimeError> {
+        let base = self.year() * 12 + self.month() - 1;
+        if (months > 0 && base > I64_MAX - months) || (months < 0 && base < I64_MIN - months) {
+            return Err(TimeError::Overflow);
+        }
+        let total = base + months;
+        let y = floor_div(total, 12);
+        let m = floor_mod(total, 12) + 1;
+        if y < -9999 || y > 9999 { return Err(TimeError::Overflow); }
+        let max_day = days_in_month(y, m);
+        let d = if self.day() > max_day { max_day } else { self.day() };
+        let dt = DateTime::from_ymd_hms(y, m, d, self.hour(), self.minute(), self.second())?;
+        let shifted = dt.add_duration(Duration::from_millis(self.millisecond()));
+        Ok(DateTime {
+            timestamp_ms: shifted.timestamp_ms - self.offset_mins * 60000,
+            offset_mins: self.offset_mins,
+        })
+    }
+
+    pub fn add_days(&self, days: i64) -> Result<DateTime, TimeError> {
+        let dur = Duration::from_days_checked(days)?;
+        self.checked_add_duration(dur)
+    }
+
+    // Midnight in this value's local offset.
+    pub fn start_of_day(&self) -> DateTime {
+        let local = self.local_ms();
+        let day_start = local - floor_mod(local, 86400000);
+        DateTime {
+            timestamp_ms: day_start - self.offset_mins * 60000,
+            offset_mins: self.offset_mins,
+        }
+    }
+
     pub fn sub_duration(&self, dur: Duration) -> DateTime {
         DateTime { timestamp_ms: self.timestamp_ms - dur.as_millis(), offset_mins: self.offset_mins }
     }
@@ -513,7 +549,8 @@ pub fn parse_digits(s: String, start: i64, count: i64) -> Result<i64, TimeError>
     Ok(val)
 }
 
-fn days_in_month(year: i64, month: i64) -> i64 {
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+    if month < 1 || month > 12 { return 0; }
     if month == 2 {
         if is_leap_year(year) { 29 } else { 28 }
     } else if month == 4 || month == 6 || month == 9 || month == 11 {

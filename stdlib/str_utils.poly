@@ -672,3 +672,9 @@ pub fn is_alnum_text(text: String) -> bool {
     }
     true
 }
+
+pub fn char_at(text: String, index: i64) -> String {
+    let chars = text.chars();
+    if index < 0 || index >= chars.len() as i64 { return "".to_string(); }
+    chars[index as usize].to_string()
+}

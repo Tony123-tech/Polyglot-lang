@@ -1078,3 +1078,19 @@ pub fn all_in_range(values: Vec<i64>, low: i64, high: i64) -> bool {
     }
     true
 }
+
+pub fn sort_with(values: Vec<i64>, less: fn(i64, i64) -> bool) -> Vec<i64> {
+    let mut out = values.clone();
+    let mut i = 1;
+    while i < out.len() {
+        let key = out[i];
+        let mut j = i;
+        while j > 0 && less(key, out[j - 1]) {
+            out[j] = out[j - 1];
+            j = j - 1;
+        }
+        out[j] = key;
+        i = i + 1;
+    }
+    out
+}

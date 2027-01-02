@@ -174,6 +174,32 @@ impl SetI64 {
     pub fn to_vec(&self) -> Vec<i64> {
         self.items.clone()
     }
+
+    // Values in this set or the other, in this set's insertion order first.
+    pub fn union_with(&self, other: SetI64) -> SetI64 {
+        let mut out = SetI64::new();
+        for value in self.to_vec() { out.insert(value); }
+        for value in other.to_vec() { out.insert(value); }
+        out
+    }
+
+    // Values in both sets, in this set's insertion order.
+    pub fn intersect(&self, other: SetI64) -> SetI64 {
+        let mut out = SetI64::new();
+        for value in self.to_vec() {
+            if other.contains(value) { out.insert(value); }
+        }
+        out
+    }
+
+    // Values in this set but not the other, in this set's insertion order.
+    pub fn difference(&self, other: SetI64) -> SetI64 {
+        let mut out = SetI64::new();
+        for value in self.to_vec() {
+            if !other.contains(value) { out.insert(value); }
+        }
+        out
+    }
 }
 
 // A multiset over `String` keys: how many times each name was seen.

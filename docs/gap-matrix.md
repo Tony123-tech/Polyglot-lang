@@ -9,7 +9,7 @@ Floating trig, exp, ln, log, sqrt, cbrt, hypot | yes | stdlib/math.poly | py, na
 `abs_diff_f64` | yes | stdlib/math.poly | py, native | added batch 1 | small safe fix
 `log_base_f64` | yes | stdlib/math.poly | py, native | added batch 1 | small safe fix
 `f64_to_i64_ceil` | yes | stdlib/math.poly | py, native | added batch 1 | small safe fix
-Random numbers (seeded) | partial | stdlib/random.poly | py, native | no float uniform or gauss | larger parity task
+Random numbers (seeded) | yes | stdlib/random.poly | py, native | uniform_f64, range_i64, gauss_f64 added batch 2 | small safe fix
 Bitwise shifts and xor | partial | language arithmetic only | py, native, zig | no `<<`, `>>`, `^` operators | deferred (SPEC syntax decision)
 String trim, split, join, replace, contains, case | yes | stdlib/str_utils.poly | py, native | none | none
 `starts_with_ignore_case` | yes | stdlib/str_utils.poly | py, native | added batch 1 | small safe fix
@@ -18,28 +18,28 @@ String trim, split, join, replace, contains, case | yes | stdlib/str_utils.poly 
 `is_alnum_text` | yes | stdlib/str_utils.poly | py, native | added batch 1 | small safe fix
 Regex-like char classes / `matches` | partial | stdlib/re.poly | py, native | no `[[:alpha:]]` POSIX classes | larger parity task
 String formatting and pad/align | yes | stdlib/fmt.poly | py, native | none | none
-String char indexing by scalar | partial | stdlib/str_utils.poly `char_slice` | py, native | byte index not exposed | small safe fix (deferred)
+String char indexing by scalar | yes | stdlib/str_utils.poly `char_at`, `char_slice` | py, native | added batch 2 | small safe fix
 Vec sort, search, dedup, rotate | yes | stdlib/algo.poly | py, native | none | none
 `second_max` | yes | stdlib/algo.poly | py, native | added batch 1 | small safe fix
 `all_in_range` | yes | stdlib/algo.poly | py, native | added batch 1 | small safe fix
-Sort with custom comparator | partial | builtin `sort_by` | py, native | not in std:algo | larger parity task
+Sort with custom comparator | yes | stdlib/algo.poly `sort_with` | py, native | added batch 2 | small safe fix
 Binary heap / priority queue | no | none | py, native | add Vec-backed heap | larger parity task
 Linked list / deque | partial | stdlib/collections.poly `Queue` | py, native | no O(1) deque | larger parity task
 BTreeMap / HashMap / HashSet | yes | language builtin | py, native | none | none
 Ordered map / counter / stack / queue | yes | stdlib/collections.poly | py, native | none | none
-Set union / intersection / difference | no | none | py, native | add to `SetI64` | larger parity task
+Set union / intersection / difference | yes | stdlib/collections.poly `SetI64` | py, native | union_with/intersect/difference added batch 2 | small safe fix
 Iterator reduce, map, filter, fold | yes | stdlib/iter.poly | py, native | none | none
 Iterator zip | no | none | py, native | native refuses tuple generator elements | deferred (parity)
 Iterator take/skip/chain/take_while | yes | stdlib/iter.poly, iter_fn.poly | py, native, c99, zig | none | none
-Iterator group_by / chunks | no | none | py, native | add helpers over iterator | small safe fix (deferred)
+Iterator group_by / chunks | yes | stdlib/iter.poly | py, native | collect_vec/chunks_of/group_consecutive added batch 2 | small safe fix
 File read / write / append / metadata | yes | stdlib/fs.poly | py, native | no rename, remove_dir_all | larger parity task
 Path join / parent / extension / normalize | yes | stdlib/path.poly | py, native | no filesystem canonicalize | deferred (SPEC seam)
 Directory listing | no | none | py, native | needs host seam | deferred (SPEC seam)
 Time clock, sleep, Duration, ISO parse | yes | stdlib/time.poly | py, native | no timezone database | deferred (SPEC)
-Date add months / weekday helpers | partial | stdlib/time.poly | py, native | no add_months | small safe fix (deferred)
+Date add months / weekday helpers | yes | stdlib/time.poly | py, native | add_months/add_days/start_of_day/days_in_month added batch 2 | small safe fix
 Base64 encode / decode | yes | stdlib/base64.poly | py, native | none | none
 Hex encode / decode | yes | stdlib/hex.poly | py, native | none | none
-URL encode / decode / query parse | yes | stdlib/url.poly | py, native | no full URL build | small safe fix (deferred)
+URL encode / decode / query parse / build | yes | stdlib/url.poly | py, native | url_build_query/url_build added batch 2 | small safe fix
 CSV split / join / quote | yes | stdlib/csv.poly | py, native | none | none
 JSON parse / stringify / access | yes | stdlib/json_text.poly | py, native | no streaming parser | larger parity task
 YAML flat map / seq / scalar | yes | stdlib/yaml.poly | py, native | no nested mappings by design | deferred (SPEC)
@@ -49,7 +49,7 @@ HTTP request / response / retry | yes | stdlib/http.poly, http_core, http_client
 HTTP server | no | none | py, native | needs listener seam | larger parity task
 TCP socket | yes | stdlib/tcp.poly | py, native | none | none
 TLS | partial | stdlib/tls.poly | py, native | host seam only | deferred (SPEC)
-Logging levels | partial | stdlib/log.poly | py, native | no structured fields | small safe fix (deferred)
+Logging levels and key/value fields | yes | stdlib/log.poly | py, native | already present (log_key_value, log_join_fields) | none
 Environment variable access | partial | language `env::` builtin | py, native | no typed helper | small safe fix (deferred)
 Process exit / args | yes | language builtin | py, native | none | none
 Thread / concurrency | partial | language async / threads | py, native | no thread pool stdlib | larger parity task
