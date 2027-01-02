@@ -144,3 +144,10 @@ def test_is_nan_f64_matches_model(tmp_path) -> None:
     assert f(0.0) is False
     assert f(-2.5) is False
     assert f(float("nan")) is True
+
+
+def test_fmod_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["fmod_f64"]
+    for a, b in [(7.0, 3.0), (-7.0, 3.0), (7.0, -3.0), (0.0, 5.0), (-7.5, 2.5)]:
+        assert f(a, b) == pytest.approx(math.fmod(a, b))
