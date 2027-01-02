@@ -1,9 +1,7 @@
-"""Batch-9 stdlib helpers: num_bit_count, median_i64, trim_start/end_matches.
+"""std:str_utils string helpers: suffix trimming, match trimming, line splitting.
 
-Lane note: `std:num` lowers to every lane (pure integer arithmetic). The
-`std:algo` and `std:str_utils` modules are outside the c99/wasm baseline
-(nested vectors, char), mirroring the batch-8 report; those helpers are
-probed on the lanes that already compile their module.
+The string helpers lower to the zig lane; the wasm lane folds strings at compile
+time and is xfailed under `wasm-1`.
 """
 
 from __future__ import annotations
@@ -31,21 +29,13 @@ def _module_namespace(tmp_path, module: str):
 # ---------------------------------------------------------------------------
 
 
-def test_num_bit_count_matches_popcount_model(tmp_path) -> None:
-    ns = _module_namespace(tmp_path, "std:num")
-    f = ns["num_bit_count"]
-    assert f(13) == 3  # 1101
-    assert f(0) == 0
-    assert f(1) == 1
-    assert f(-13) == 3
-
-
-def test_median_lower_median_matches_model(tmp_path) -> None:
-    ns = _module_namespace(tmp_path, "std:algo")
-    f = ns["median_i64"]
-    assert f([1, 3, 2]).unwrap() == 2
-    assert f([1, 2, 3, 4]).unwrap() == 3  # even length: lower median
-    assert f([]).is_none()
+def test_remove_suffix_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["remove_suffix"]
+    assert f("foobar", "bar") == "foo"
+    assert f("foobar", "zzz") == "foobar"
+    assert f("abc", "") == "abc"
+    assert f("", "x") == ""
 
 
 def test_trim_start_matches_model(tmp_path) -> None:
@@ -64,28 +54,42 @@ def test_trim_end_matches_model(tmp_path) -> None:
     assert f("abc", "") == "abc"
 
 
+def test_split_lines_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:str_utils")
+    f = ns["split_lines"]
+    assert f("a\r\nb\nc\n") == ["a", "b", "c"]
+    assert f("a\nb") == ["a", "b"]
+    assert f("single") == ["single"]
+    assert f("") == []
+    assert f("\n") == [""]
+    assert f("\n\n") == ["", ""]
+    assert f("x\r\ny\r\nz") == ["x", "y", "z"]
+
+
 # ---------------------------------------------------------------------------
 # Lane probes
 # ---------------------------------------------------------------------------
 
-BITCOUNT_PROBE = """\
-include!("std:num");
+SUFFIX_PROBE = """\
+include!("std:str_utils");
 
 fn main() -> i64 {
-    let a = num_bit_count(13);
-    let b = num_bit_count(0);
-    let c = num_bit_count(7);
-    if a == 3 && b == 0 && c == 3 { 0 } else { 1 }
+    let a = remove_suffix("foobar", "bar");
+    let b = remove_suffix("foobar", "zzz");
+    if a == "foo" && b == "foobar" { 0 } else { 1 }
 }
 """
 
 
-@pytest.mark.parametrize("lane", ["python", "c99", "zig"])
-def test_bit_count_lane_probe(tmp_path, lane: str) -> None:
+@pytest.mark.parametrize("lane", ["python", "zig", "wasm"])
+def test_remove_suffix_lane_probe(tmp_path, lane: str) -> None:
+    if lane == "wasm":
+        pytest.importorskip("wasmtime")
+        pytest.xfail("wasm-1: vector/string evaluation at compile time")
     if lane == "zig" and shutil.which("zig") is None:
         pytest.skip("zig toolchain not installed")
-    path = tmp_path / "bitcount.poly"
-    path.write_text(BITCOUNT_PROBE, encoding="utf-8")
+    path = tmp_path / "suffix.poly"
+    path.write_text(SUFFIX_PROBE, encoding="utf-8")
     namespace = get_backend(lane, trusted=True).compile(load_program(path))
     assert namespace["main"]() == 0
 

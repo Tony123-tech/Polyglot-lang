@@ -1,7 +1,7 @@
-"""Batch-20 stdlib helpers: split_lines, Counter.top_n.
+"""std:collections container helpers: HashMap setdefault, Counter.top_n.
 
-Lane note: verified on the Python facade only; nested/collection shapes live
-outside the c99/zig baseline, mirroring batch 8–19.
+Verified on the Python facade; the nested/collection shapes share the
+pre-existing c99/zig baseline.
 """
 
 from __future__ import annotations
@@ -19,16 +19,24 @@ def _module_namespace(tmp_path, module: str):
     return compile_rust(load_program(path))
 
 
-def test_split_lines_matches_model(tmp_path) -> None:
-    ns = _module_namespace(tmp_path, "std:str_utils")
-    f = ns["split_lines"]
-    assert f("a\r\nb\nc\n") == ["a", "b", "c"]
-    assert f("a\nb") == ["a", "b"]
-    assert f("single") == ["single"]
-    assert f("") == []
-    assert f("\n") == [""]
-    assert f("\n\n") == ["", ""]
-    assert f("x\r\ny\r\nz") == ["x", "y", "z"]
+SETDEFAULT_PROBE = """\
+include!("std:collections");
+
+fn main() -> i64 {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    let x = setdefault(&mut m, "a", 7);
+    let y = setdefault(&mut m, "a", 9);
+    let z = setdefault(&mut m, "b", 5);
+    if x == 7 && y == 7 && z == 5 { 0 } else { 1 }
+}
+"""
+
+
+def test_setdefault_probe_python(tmp_path) -> None:
+    path = tmp_path / "setdefault.poly"
+    path.write_text(SETDEFAULT_PROBE, encoding="utf-8")
+    ns = compile_rust(load_program(path))
+    assert ns["main"]() == 0
 
 
 def test_counter_top_n_matches_model(tmp_path) -> None:
