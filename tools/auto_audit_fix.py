@@ -1063,6 +1063,7 @@ def _safe_redundant_clone_transform(text: str) -> tuple[str, bool]:
             continue
         if new_var == cloned:
             continue
+        # also ensure the new binding is not the same as cloned (no-op guard)
         new_line = line.replace(f"{cloned}.clone()", cloned, 1)
         if new_line == line:
             new_line = _RE_CLONE_SUB.sub(
@@ -1223,6 +1224,12 @@ class CompilerCodeFixer:
     def fix_ab079(self, path: Path) -> bool:
         if "AB-079" in self.demoted:
             return False
+        try:
+            rel = str(path.relative_to(ROOT))
+        except ValueError:
+            rel = str(path)
+        if self.anti_oscillation.is_disabled("AB-079", rel):
+            return False
         if not self._guard(path):
             return False
         original = path.read_text(encoding="utf-8")
@@ -1268,6 +1275,9 @@ class CompilerCodeFixer:
     def fix_ast_base(self, root: str) -> int:
         """Rewrite unsafe target.base accesses on AST Index nodes in api/ and compiler/."""
         if "AST-INDEX-BASE" in self.demoted:
+            return 0
+        if self.anti_oscillation.is_disabled("AST-INDEX-BASE", "api") and \
+                self.anti_oscillation.is_disabled("AST-INDEX-BASE", "compiler"):
             return 0
         fixed = 0
         for base in ("api", "compiler"):
