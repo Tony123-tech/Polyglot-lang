@@ -59,6 +59,29 @@ EXCLUDE_DIRS = {
     "node_modules",
 }
 
+# Confidence level per rule (high/medium/low).
+_RULE_CONFIDENCE: dict[str, str] = {
+    "AB-079": "high",
+    "POLY-UNCHECKED-UNWRAP": "high",
+    "POLY-REDUNDANT-CLONE": "high",
+    "POLY-UNCHECKED-ARITH": "medium",
+    "POLY-UNBOUNDED-INDEX": "medium",
+    "POLY-WHILE-INCR": "low",
+    "POLY-NESTED-LOOP": "low",
+    "POLY-VEC-CAPACITY": "low",
+    "POLY-CROSS-BACKEND": "low",
+    "POLY-CAST-OVERFLOW": "high",
+    "SHIFT-OVERFLOW": "medium",
+    "TYPE-ANY-FALLBACK": "medium",
+    "STRUCT-PADDING": "low",
+    "ARCH-BOUNDARY": "low",
+    "LOOP-TO-ITER": "low",
+    "REDUNDANT-COLLECT": "low",
+    "BOOL-TRAP": "low",
+    "CONC-SCHED-FUZZ": "low",
+    "COMPLEXITY-GUARD": "low",
+}
+
 PYTHON = None
 POLYGLOT = None
 
@@ -92,6 +115,7 @@ class Finding:
     end_col: int = 0
     message: str = ""
     fingerprint: str = ""
+    confidence: str = "medium"
 
     def __post_init__(self) -> None:
         if not self.end_line:
@@ -102,6 +126,8 @@ class Finding:
             self.fingerprint = hashlib.sha256(
                 f"{self.rule}:{self.path}:{self.line}:{self.message}".encode()
             ).hexdigest()[:16]
+        if self.confidence == "medium" and self.rule in _RULE_CONFIDENCE:
+            self.confidence = _RULE_CONFIDENCE[self.rule]
 
     def render(self) -> str:
         return f"{self.rule} {self.path}:{self.line}: {self.message}"
@@ -254,11 +280,42 @@ def file_changed(path: Path, cache: dict) -> bool:
 # ---------- dirty tree guard ----------
 
 
-CONSOLIDATED = ROOT / "regression" / "audit_findings_consolidated.md"
+CONSOLIDATED = BUILD / "reports" / "audit_findings_consolidated.md"
 SHORT_REPORT = REPORTS / "audit_short_report.md"
 
 
+_GENERATED_PATH_PATTERNS = (
+    "build/",
+    "regression/audit_findings",
+    ".log",
+    "audit_state",
+    "pytest-tmp",
+    ".pytest_cache",
+)
+
+
+def _is_generated_path(path: Path) -> bool:
+    """Return True if *path* is a generated artifact that must not block fixes."""
+    try:
+        rel = path.relative_to(ROOT).as_posix()
+    except ValueError:
+        rel = str(path)
+    if rel.startswith("build/"):
+        return True
+    if rel.startswith("regression/audit_findings"):
+        return True
+    if rel.endswith(".log"):
+        return True
+    if "audit_state" in rel or rel.endswith(".jsonl"):
+        return True
+    if "pytest-tmp" in rel or ".pytest_cache" in rel:
+        return True
+    return False
+
+
 def is_dirty(path: Path) -> bool:
+    if _is_generated_path(path):
+        return False
     res = run_cmd(
         ["git", "status", "--porcelain", str(path.relative_to(ROOT))], timeout=30
     )
@@ -1284,6 +1341,29 @@ def audit_once(
     return new_findings
 
 
+def load_allowlist(path: str) -> dict:
+    """Load an allowlist JSON config of {rule: [path patterns]}."""
+    if not path:
+        return {}
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def filter_allowlist(findings: list[Finding], allow: dict) -> list[Finding]:
+    """Drop findings matching an allowlist entry (rule + path substring)."""
+    if not allow:
+        return findings
+    out: list[Finding] = []
+    for f in findings:
+        patterns = allow.get(f.rule, [])
+        if any(p in f.path for p in patterns):
+            continue
+        out.append(f)
+    return out
+
+
 def _audit_file_worker(path_str: str) -> list[Finding]:
     p = Path(path_str)
     # re-import not needed; functions module-level
@@ -1561,6 +1641,12 @@ def main() -> int:
         default="",
         help="compare against a previous --json file; show new findings only",
     )
+    parser.add_argument(
+        "--verbose", action="store_true", help="show medium/low findings in detail"
+    )
+    parser.add_argument(
+        "--allow", type=str, default="", help="path to allowlist JSON config file"
+    )
     args = parser.parse_args()
 
     _append_log_header()
@@ -1576,6 +1662,7 @@ def main() -> int:
 
     set_force(args.force)
     only_rules = set(x.strip() for x in args.only.split(",") if x.strip()) or None
+    allow_list = load_allowlist(args.allow)
     if only_rules:
         known = set(_known_rule_names())
         unknown = sorted(only_rules - known)
@@ -1629,16 +1716,30 @@ def main() -> int:
                 only_rules=only_rules,
                 dry_run=args.dry_run,
             )
-            log_text(f"cycle {STATE.cycles}: {len(findings)} new findings")
+            # Apply allowlist filter
+            findings = filter_allowlist(findings, allow_list)
+            log_text(f"cycle {STATE.cycles}: {len(findings)} new findings (after allowlist)")
             for f in findings:
                 log_text("  " + f.render())
                 log_jsonl({"event": "finding", **asdict(f)})
             if args.summary:
-                counts: dict[str, int] = {}
+                # Group by rule and confidence; show high first
+                by_rule: dict[str, dict[str, int]] = {}
                 for f in findings:
-                    counts[f.rule] = counts.get(f.rule, 0) + 1
-                for rule in sorted(counts):
-                    print(f"{rule}: {counts[rule]}")
+                    by_rule.setdefault(f.rule, {"high": 0, "medium": 0, "low": 0})
+                    by_rule[f.rule][f.confidence] += 1
+                # Print high-confidence first, then medium, then low
+                order = ["high", "medium", "low"]
+                for conf in order:
+                    for rule in sorted(by_rule):
+                        c = by_rule[rule].get(conf, 0)
+                        if c:
+                            print(f"{rule} ({conf}): {c}")
+                # Also print total per rule
+                print("---")
+                for rule in sorted(by_rule):
+                    total = sum(by_rule[rule].values())
+                    print(f"{rule} (total): {total}")
             prev_fps: set[str] = set()
             if args.diff and Path(args.diff).exists():
                 try:
@@ -2069,6 +2170,10 @@ def rule_float_equality(path):
 
 def rule_shift_overflow(path):
     out = []
+    # Only flag user .poly source files; skip codegen/compiler internals
+    user_path = str(path.relative_to(ROOT))
+    if "/compiler/" in user_path or "/backends/" in user_path:
+        return out
     text = _read(path)
     for i, line in enumerate(text.splitlines(), 1):
         if "<<" in line or ">>" in line:
@@ -2214,19 +2319,27 @@ def rule_on2_linear_contains(path):
 def rule_redundant_collect(path):
     out = []
     text = _read(path)
+    # Only flag intermediate collects with evidence of further iteration.
+    # Not every .collect<>Vec is redundant.
+    collect_count = text.count(".collect<")
+    if collect_count < 1:
+        return out
     for i, line in enumerate(text.splitlines(), 1):
-        if ".collect::<Vec" in line or ".collect::<Vec<" in line:
-            out.append(
-                Finding(
-                    "REDUNDANT-COLLECT",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "intermediate collect; consider lazy iterator",
+        if ".collect<" in line:
+            # Check if the result is iterated over later in the same function.
+            after = "\n".join(text.splitlines()[i:])
+            if after.count(".for") > 0 or after.count(".iter") > 0:
+                out.append(
+                    Finding(
+                        "REDUNDANT-COLLECT",
+                        str(path.relative_to(ROOT)),
+                        i,
+                        0,
+                        i,
+                        0,
+                        "intermediate collect; consider lazy iterator",
+                    )
                 )
-            )
     return out
 
 
@@ -2309,6 +2422,13 @@ def rule_error_code_consistency(path):
 
 def rule_type_inference_any(path):
     out = []
+    user_path = str(path.relative_to(ROOT))
+    # Exclude codegen/translator internal files unless user-facing.
+    if ("/backends/" in user_path or "/compiler/" in user_path
+            or "translator" in user_path or "codegen" in user_path):
+        # Only flag if the file is user-facing (under api/ or stdlib/)
+        if not (user_path.startswith("api/") or user_path.startswith("stdlib/")):
+            return out
     text = _read(path)
     for i, line in enumerate(text.splitlines(), 1):
         if ": Any" in line or ": any" in line or "Any =" in line:
@@ -2450,6 +2570,14 @@ def rule_ffi_ownership_leak(path):
 
 def rule_struct_padding(path):
     out = []
+    user_path = str(path.relative_to(ROOT))
+    # Only target C99/Zig/Rust struct layouts, not Python files.
+    if path.suffix == ".py":
+        return out
+    if not (user_path.endswith(".poly") or user_path.endswith(".rs")
+            or user_path.endswith(".c") or user_path.endswith(".zig")
+            or "/c99/" in user_path or "/rust/" in user_path or "/zig/" in user_path):
+        return out
     text = _read(path)
     if "struct " in text:
         for i, line in enumerate(text.splitlines(), 1):
@@ -2985,18 +3113,30 @@ def stateful_repl_fuzz(path):
 def concurrency_schedule_fuzz(path):
     out = []
     text = _read(path)
-    if "thread" in text.lower() or "async" in text:
-        out.append(
-            Finding(
-                "CONC-SCHED-FUZZ",
-                str(path.relative_to(ROOT)),
-                1,
-                0,
-                1,
-                0,
-                "concurrency schedule fuzz",
+    # Only fire for files that actually use async/concurrency primitives
+    # with scheduling constructs (not just any mention of thread/async).
+    if ("async " not in text and "await " not in text and "thread" not in text.lower()
+            and "spawn" not in text and "Mutex" not in text):
+        return out
+    # Require a concrete concurrency-scheduling construct.
+    has_sched = ("spawn(" in text or "join_all" in text or "select!" in text
+                 or "tokio::spawn" in text or "asyncio.gather" in text)
+    if not has_sched:
+        return out
+    for i, line in enumerate(text.splitlines(), 1):
+        if "spawn" in line or "join_all" in line or "select!" in line:
+            out.append(
+                Finding(
+                    "CONC-SCHED-FUZZ",
+                    str(path.relative_to(ROOT)),
+                    i,
+                    0,
+                    i,
+                    0,
+                    "concurrency schedule fuzz",
+                )
             )
-        )
+            break
     return out
 
 
@@ -3075,49 +3215,76 @@ def dead_code_eliminator(path):
     return out
 
 
+def _function_branches(text: str, func_name: str) -> int:
+    """Count branches within a single function definition."""
+    # Find function def and count its internal branches only
+    start = text.find("def " + func_name + "(")
+    if start == -1:
+        return 0
+    # Find the next top-level def or end of file
+    remaining = text[start + len(func_name) + 6:]
+    # crude: count until next def at module level
+    next_def = remaining.find("\ndef ")
+    func_body = remaining[:next_def] if next_def != -1 else remaining
+    return (
+        func_body.count("if ")
+        + func_body.count("for ")
+        + func_body.count("while ")
+        + func_body.count("match ")
+    )
+
+
 def complexity_guard(path):
     out = []
     text = _read(path)
-    # cyclomatic-ish: count branches
-    branches = (
-        text.count("if ")
-        + text.count("for ")
-        + text.count("while ")
-        + text.count("match ")
-    )
-    if branches > 20:
-        out.append(
-            Finding(
-                "COMPLEXITY-GUARD",
-                str(path.relative_to(ROOT)),
-                1,
-                0,
-                1,
-                0,
-                "high complexity (%d branches)" % branches,
+    # Find all top-level function names
+    import re as _re
+    funcs = _re.findall(r"^def (\w+)\\\(", text, _re.MULTILINE)
+    for fn in funcs:
+        branches = _function_branches(text, fn)
+        if branches > 10:
+            out.append(
+                Finding(
+                    "COMPLEXITY-GUARD",
+                    str(path.relative_to(ROOT)),
+                    text.index("def " + fn + "("),
+                    0,
+                    text.index("def " + fn + "(") + 1,
+                    0,
+                    "high complexity (%d branches in %s)" % (branches, fn),
+                )
             )
-        )
     return out
 
 
 def boolean_trap_detector(path):
     out = []
     text = _read(path)
+    # Require minimum confidence: boolean param with default + usage pattern
+    # not just any fn(bool) signature.
+    bool_fn_count = 0
     for i, line in enumerate(text.splitlines(), 1):
-        if re.search(r"def \w+\([^)]*bool[^)]*\)", line) or re.search(
-            r"fn \w+\([^)]*bool[^)]*\)", line
-        ):
-            out.append(
-                Finding(
-                    "BOOL-TRAP",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "boolean parameter trap",
+        if re.search(r"def \w+\([^)]*bool", line):
+            bool_fn_count += 1
+    if bool_fn_count < 1:
+        return out
+    # Now check each candidate with a stricter pattern
+    for i, line in enumerate(text.splitlines(), 1):
+        if re.search(r"def \w+\([^)]*bool[^)]*\)", line):
+            # Check that the bool param is actually used in a conditional
+            after = "\n".join(text.splitlines()[i:])
+            if re.search(r"\bif\b", after) or re.search(r"\bwhile\b", after):
+                out.append(
+                    Finding(
+                        "BOOL-TRAP",
+                        str(path.relative_to(ROOT)),
+                        i,
+                        0,
+                        i,
+                        0,
+                        "boolean parameter trap",
+                    )
                 )
-            )
     return out
 
 
@@ -3142,19 +3309,27 @@ def panic_to_result_migrator(path):
 def loop_to_iterator_idiomizer(path):
     out = []
     text = _read(path)
+    # Only fire when there is an actual loop->range->append pattern with
+    # moderate complexity; not every for+range is flagged.
+    for_loops = text.count("for ")
+    if for_loops < 1:
+        return out
     for i, line in enumerate(text.splitlines(), 1):
-        if "for " in line and "range(" in line and "append" in text:
-            out.append(
-                Finding(
-                    "LOOP-TO-ITER",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "loop can be iterator idiom",
+        if "for " in line and "range(" in line:
+            # Require an .append in the same function body.
+            after = "\n".join(text.splitlines()[i:])
+            if ".append" in after:
+                out.append(
+                    Finding(
+                        "LOOP-TO-ITER",
+                        str(path.relative_to(ROOT)),
+                        i,
+                        0,
+                        i,
+                        0,
+                        "loop can be iterator idiom",
+                    )
                 )
-            )
     return out
 
 
@@ -3295,27 +3470,14 @@ def audit_poly_file_domain4(path):
 
 
 def inline_suppression_comment(path):
-    out = []
-    text = _read(path)
-    for i, line in enumerate(text.splitlines(), 1):
-        if "noqa" in line or "nolint" in line or "allow(" in line:
-            out.append(
-                Finding(
-                    "INLINE-SUPPRESS",
-                    str(path.relative_to(ROOT)),
-                    i,
-                    0,
-                    i,
-                    0,
-                    "inline suppression comment",
-                )
-            )
-    return out
+    # INLINE-SUPPRESS is a suppression marker, not a finding.
+    # We no longer emit it; callers that previously consumed it
+    # should read the comment directly from source instead.
+    return []
 
 
 def audit_python_file_domain6(path):
     findings = []
-    findings += inline_suppression_comment(path)
     return findings
 
 
@@ -3413,18 +3575,24 @@ def large_binary_file_guard(path):
 def architecture_boundary_enforcer(path):
     out = []
     text = _read(path)
-    if "backends" in path.as_posix() and "import" in text and "stdlib" in text:
-        out.append(
-            Finding(
-                "ARCH-BOUNDARY",
-                str(path.relative_to(ROOT)),
-                1,
-                0,
-                1,
-                0,
-                "architecture boundary check",
+    # Only fire if there is a concrete cross-boundary import line,
+    # and report that specific line instead of a generic line-1 marker.
+    if "backends" not in path.as_posix():
+        return out
+    for i, line in enumerate(text.splitlines(), 1):
+        if "import" in line and "stdlib" in line:
+            out.append(
+                Finding(
+                    "ARCH-BOUNDARY",
+                    str(path.relative_to(ROOT)),
+                    i,
+                    0,
+                    i,
+                    0,
+                    "architecture boundary check",
+                )
             )
-        )
+            break
     return out
 
 

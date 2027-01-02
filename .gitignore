@@ -12,6 +12,10 @@ venv/
 # Build output: test temp trees, generated sources, compiled artifacts.
 # Everything the build writes lands here so `make clean` is one directory.
 build/
+# Generated audit reports under build/reports/ are also build output.
+build/reports/
+# Legacy consolidated report location (kept ignored for backward compat).
+regression/audit_findings*.md
 fuzz_loop_final.txt
 
 # Native build cache
