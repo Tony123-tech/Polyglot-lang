@@ -107,3 +107,40 @@ def test_lerp_f64_matches_model(tmp_path) -> None:
         (2.0, 8.0, 0.25),
     ]:
         assert f(a, b, t) == a + t * (b - a)
+
+
+def test_cbrt_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["cbrt_f64"]
+    for value in [8.0, -27.0, 0.0, 64.0, -8.0, 27.0]:
+        assert f(value) == pytest.approx(math.cbrt(value))
+
+
+def test_hypot_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["hypot_f64"]
+    for a, b in [(3.0, 4.0), (0.0, 0.0), (-5.0, 12.0), (-1.0, -1.0)]:
+        assert f(a, b) == pytest.approx(math.hypot(a, b))
+
+
+def test_deg2rad_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["deg2rad_f64"]
+    for deg in [0.0, 180.0, 90.0, 360.0]:
+        assert f(deg) == pytest.approx(math.radians(deg))
+
+
+def test_rad2deg_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["rad2deg_f64"]
+    for rad in [0.0, math.pi, math.pi / 2.0, 2.0 * math.pi]:
+        assert f(rad) == pytest.approx(math.degrees(rad))
+
+
+def test_is_nan_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["is_nan_f64"]
+    assert f(1.0) is False
+    assert f(0.0) is False
+    assert f(-2.5) is False
+    assert f(float("nan")) is True
