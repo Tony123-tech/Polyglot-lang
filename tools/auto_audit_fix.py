@@ -315,9 +315,11 @@ SHORT_REPORT = REPORTS / "audit_short_report.md"
 
 
 def is_dirty(path: Path) -> bool:
-    res = run_cmd(
-        ["git", "status", "--porcelain", str(path.relative_to(ROOT))], timeout=30
-    )
+    try:
+        rel = str(path.relative_to(ROOT))
+    except ValueError:
+        return False
+    res = run_cmd(["git", "status", "--porcelain", rel], timeout=30)
     return bool(res.stdout.strip())
 
 
@@ -973,13 +975,49 @@ def dirty_guard(path: Path) -> bool:
     return True
 
 
+def _safe_redundant_clone_transform(text: str) -> tuple[str, bool]:
+    """Remove .clone() only where the cloned value is not used again later."""
+    lines = text.splitlines(keepends=True)
+    new_lines = list(lines)
+    changed = False
+    for i, line in enumerate(lines):
+        m = _RE_CLONE_LET_MUT.search(line)
+        if not m:
+            continue
+        new_var = m.group(1)
+        cloned = m.group(2)
+        later = "".join(lines[i + 1 :])
+        if re.search(r"\b" + re.escape(cloned) + r"\b", later):
+            # cloned value is used again later; moving would be unsafe
+            continue
+        if new_var == cloned:
+            continue
+        new_line = line.replace(f"{cloned}.clone()", cloned, 1)
+        if new_line == line:
+            new_line = _RE_CLONE_SUB.sub(
+                lambda mm: mm.group(1) if mm.group(1) == cloned else mm.group(0),
+                line,
+                count=1,
+            )
+        if new_line != line:
+            new_lines[i] = new_line
+            changed = True
+    return "".join(new_lines), changed
+
+
 def try_fix_redundant_clone(path: Path, finding: Finding) -> bool:
     """Attempt to remove .clone(); rollback if polyglot check fails."""
     if not dirty_guard(path):
         return False
     text = path.read_text(encoding="utf-8")
-    new_text = _RE_CLONE_SUB.sub(r"\1", text)
-    if new_text == text:
+    new_text, changed = _safe_redundant_clone_transform(text)
+    if not changed:
+        return False
+    try:
+        rel = str(path.relative_to(ROOT))
+    except ValueError:
+        rel = str(path)
+    if OSCILLATION_GUARD.is_disabled("POLY-REDUNDANT-CLONE", rel):
         return False
     path.write_text(new_text, encoding="utf-8")
     # run polyglot check if available
@@ -1135,17 +1173,23 @@ class CompilerCodeFixer:
     def fix_redundant_clone(self, path: Path) -> bool:
         if "POLY-REDUNDANT-CLONE" in self.demoted:
             return False
+        try:
+            rel = str(path.relative_to(ROOT))
+        except ValueError:
+            rel = str(path)
+        if self.anti_oscillation.is_disabled("POLY-REDUNDANT-CLONE", rel):
+            return False
         if not self._guard(path):
             return False
         original = path.read_text(encoding="utf-8")
-        text = original
-        new_text = __import__("re").sub(r"(\w+)\.clone\(\)", r"\1", text)
-        if new_text == text:
+        new_text, changed = _safe_redundant_clone_transform(original)
+        if not changed:
             return False
         path.write_text(new_text, encoding="utf-8")
         ok, reason = atomic_verify(path, original)
         if not ok:
             atomic_rollback(path, original, "POLY-REDUNDANT-CLONE", reason)
+            self.anti_oscillation.record_rollback("POLY-REDUNDANT-CLONE", rel)
             self.demoted.add("POLY-REDUNDANT-CLONE")
             return False
         return True
