@@ -706,20 +706,6 @@ pub fn contains_ignore_case(text: String, needle: String) -> bool {
     to_lower(text).contains(to_lower(needle))
 }
 
-pub fn is_alnum_text(text: String) -> bool {
-    if text.is_empty() { return false; }
-    let chars = text.chars();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i].to_string();
-        let digit = c >= "0" && c <= "9";
-        let lower = c >= "a" && c <= "z";
-        let upper = c >= "A" && c <= "Z";
-        if !digit && !lower && !upper { return false; }
-        i = i + 1;
-    }
-    true
-}
 
 pub fn char_at(text: String, index: i64) -> String {
     let chars = text.chars();
@@ -790,13 +776,13 @@ pub fn first_grapheme(text: String) -> String {
     let chars = text.chars();
     if chars.len() == 0 { return "".to_string(); }
     let end = su_cluster_end(chars.clone(), 0);
-    let mut parts: Vec<String> = Vec::new();
+    let mut out = "".to_string();
     let mut i = 0;
     while i < end {
-        parts.push(chars[i as usize].to_string());
+        out = out + chars[i as usize].to_string();
         i = i + 1;
     }
-    parts.join("".to_string())
+    out
 }
 
 pub fn graphemes(text: String) -> Vec<String> {
@@ -805,13 +791,13 @@ pub fn graphemes(text: String) -> Vec<String> {
     let mut i = 0;
     while i < chars.len() as i64 {
         let end = su_cluster_end(chars.clone(), i);
-        let mut parts: Vec<String> = Vec::new();
+        let mut cluster = "".to_string();
         let mut k = i;
         while k < end {
-            parts.push(chars[k as usize].to_string());
+            cluster = cluster + chars[k as usize].to_string();
             k = k + 1;
         }
-        out.push(parts.join("".to_string()));
+        out.push(cluster);
         i = end;
     }
     out

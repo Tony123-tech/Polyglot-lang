@@ -75,5 +75,12 @@ std:str_utils — string helpers built on the methods both backends support.
 - `is_whitespace_text` (fn)
 - `partition_text` (fn)
 - `count_occurrences_str` (fn)
+- `starts_with_ignore_case` (fn)
+- `ends_with_ignore_case` (fn)
+- `contains_ignore_case` (fn)
+- `char_at` (fn)
+- `grapheme_count` (fn)
+- `first_grapheme` (fn)
+- `graphemes` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.
