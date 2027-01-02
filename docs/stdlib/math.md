@@ -18,6 +18,7 @@ std:math — integer and floating-point helpers.
 - `min_f64` (fn)
 - `max_f64` (fn)
 - `clamp_f64` (fn)
+- `lerp_f64` (fn)
 - `floor_f64` (fn)
 - `ceil_f64` (fn)
 - `round_f64` (fn)

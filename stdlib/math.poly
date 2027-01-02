@@ -129,6 +129,11 @@ pub fn clamp_f64(x: f64, low: f64, high: f64) -> f64 {
     x
 }
 
+// Linear interpolation from `a` to `b` at factor `t`; t=0 gives `a`, t=1 gives `b`.
+pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + t * (b - a)
+}
+
 // Largest integer not greater than x. The i64 cast truncates toward zero, so a
 // negative non-integer steps down one.
 pub fn floor_f64(x: f64) -> f64 {
