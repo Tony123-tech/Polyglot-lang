@@ -16,7 +16,7 @@ String trim, split, join, replace, contains, case | yes | stdlib/str_utils.poly 
 `ends_with_ignore_case` | yes | stdlib/str_utils.poly | py, native | added batch 1 | small safe fix
 `contains_ignore_case` | yes | stdlib/str_utils.poly | py, native | added batch 1 | small safe fix
 `is_alnum_text` | yes | stdlib/str_utils.poly | py, native | added batch 1 | small safe fix
-Regex-like char classes / `matches` | partial | stdlib/re.poly | py, native | no `[[:alpha:]]` POSIX classes | larger parity task
+Regex-like char classes / POSIX classes | yes | stdlib/re.poly | py, native | [[:alpha:]] etc added batch 3 | small safe fix
 String formatting and pad/align | yes | stdlib/fmt.poly | py, native | none | none
 String char indexing by scalar | yes | stdlib/str_utils.poly `char_at`, `char_slice` | py, native | added batch 2 | small safe fix
 Vec sort, search, dedup, rotate | yes | stdlib/algo.poly | py, native | none | none
@@ -41,7 +41,7 @@ Base64 encode / decode | yes | stdlib/base64.poly | py, native | none | none
 Hex encode / decode | yes | stdlib/hex.poly | py, native | none | none
 URL encode / decode / query parse / build | yes | stdlib/url.poly | py, native | url_build_query/url_build added batch 2 | small safe fix
 CSV split / join / quote | yes | stdlib/csv.poly | py, native | none | none
-JSON parse / stringify / access | yes | stdlib/json_text.poly | py, native | no streaming parser | larger parity task
+JSON parse / stringify / access / stream | yes | stdlib/json_text.poly | py, native | parse_at/parse_many added batch 3 | small safe fix
 YAML flat map / seq / scalar | yes | stdlib/yaml.poly | py, native | no nested mappings by design | deferred (SPEC)
 Hash (FNV, siphash) | yes | stdlib/hash.poly | py, native | no SHA-256/MD5 | larger parity task
 Crypto constant-time compare and xor | yes | stdlib/crypto.poly | py, native | no AES/HMAC | larger parity task
@@ -106,7 +106,7 @@ Stdlib selenium browser driver | yes | stdlib/selenium.poly | py | host-dependen
 Stdlib GUI raster and widgets | partial | stdlib/gui.poly | py | native not measured | known lane limit
 LLM request/response protocol | yes | stdlib/llm.poly | py, native | transport left to caller | none
 Linalg determinant / inv / solve | yes | stdlib/linalg.poly | py, native | small matrices only | known lane limit
-Numpy-like zeros / ones / eye / from_slice | yes | stdlib/numpy.poly | py, native | no broadcasting | larger parity task
+Numpy-like zeros / ones / eye / from_slice / broadcasting | yes | stdlib/numpy.poly | py, native | add/sub/mul/div_broadcast added batch 3 | small safe fix
 Test assertions | yes | stdlib/test.poly | py, native | none | none
 GUI opt-in prelude exclusion | yes | docs/stdlib.md | py | none | none
 `std:prelude` re-exports | yes | stdlib/prelude.poly | py, native | none | none
@@ -119,7 +119,7 @@ Minimum / maximum for f64 | yes | stdlib/math.poly | py, native | none | none
 Clamp for f64 | yes | stdlib/math.poly | py, native | none | none
 Rounding functions | yes | stdlib/math.poly | py, native | none | none
 Number formatting (hex, binary, commas) | yes | stdlib/fmt.poly | py, native | none | none
-Unicode scalar helpers | partial | stdlib/str_utils.poly | py, native | no grapheme segmentation | larger parity task
+Unicode scalar and grapheme helpers | yes | stdlib/str_utils.poly | py, native | grapheme_count/first_grapheme/graphemes added batch 3 | small safe fix
 Case folding full Unicode | partial | host case methods | py, native | locale-independent only | known lane limit
 
 ## Summary

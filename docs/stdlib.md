@@ -122,6 +122,15 @@ position, and an empty group no longer emits a jump. v0.1 patterns are unchanged
 `frequencies`, `max_pair`, `min_pair`, `count_if_positive_prefix`.
 
 
+## Gap-fill batch 3
+
+`re`: POSIX classes `[[:alpha:]]`, `[[:digit:]]`, `[[:alnum:]]`, `[[:upper:]]`,
+`[[:lower:]]`, `[[:xdigit:]]`, `[[:space:]]`, `[[:punct:]]`, `[[:word:]]`.
+`json_text`: `parse_at` and `parse_many` for incremental and multi-value input.
+`str_utils`: `grapheme_count`, `first_grapheme`, `graphemes`.
+`numpy`: `NdArray::add_broadcast`, `sub_broadcast`, `mul_broadcast`,
+`div_broadcast` (2-D size-1 axis broadcasting).
+
 ## Gap-fill batch 2
 
 `str_utils`: `char_at`.
