@@ -293,3 +293,47 @@ pub fn isclose_f64(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
     let bound = max_f64(rel_tol * scale, abs_tol);
     diff <= bound
 }
+
+// Real cube root by Newton's method; unlike sqrt it keeps the sign of a negative
+// input. NaN and infinity share the runtime cast boundary.
+pub fn cbrt_f64(x: f64) -> f64 {
+    if x == 0.0 { return 0.0; }
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let target = abs_f64(x);
+    let mut guess = target;
+    if guess < 1.0 { guess = 1.0; }
+    let mut iteration = 0;
+    while iteration < 100 {
+        let y2 = guess * guess;
+        let next = guess - (y2 * guess - target) / (3.0 * y2);
+        let delta = next - guess;
+        guess = next;
+        if abs_f64(delta) < 1e-12 { break; }
+        iteration = iteration + 1;
+    }
+    sign * guess
+}
+
+// Euclidean distance of (a, b) from the origin; never returns an error because
+// a*a + b*b is non-negative.
+pub fn hypot_f64(a: f64, b: f64) -> f64 {
+    match sqrt_f64(a * a + b * b) {
+        Ok(v) => v,
+        Err(_) => 0.0,
+    }
+}
+
+// Convert degrees to radians.
+pub fn deg2rad_f64(deg: f64) -> f64 {
+    deg * 0.017453292519943295
+}
+
+// Convert radians to degrees.
+pub fn rad2deg_f64(rad: f64) -> f64 {
+    rad * 57.29577951308232
+}
+
+// True only for NaN: NaN is the only value not equal to itself.
+pub fn is_nan_f64(x: f64) -> bool {
+    x != x
+}

@@ -39,5 +39,10 @@ std:math — integer and floating-point helpers.
 - `mod_floor` (fn)
 - `isqrt` (fn)
 - `isclose_f64` (fn)
+- `cbrt_f64` (fn)
+- `hypot_f64` (fn)
+- `deg2rad_f64` (fn)
+- `rad2deg_f64` (fn)
+- `is_nan_f64` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.
