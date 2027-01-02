@@ -26,7 +26,9 @@
 //   - count_occurrences counts every match linearly
 //
 // rotate_left/k % len: modulo wrapping ensures large k stays in range.
-//
+
+include!("std:math");
+
 //==========================================================================
 // bubble_sort — stable O(n²) sort, outer bound n-1
 //==========================================================================
@@ -487,6 +489,39 @@ pub fn variance_f64(values: Vec<i64>) -> Option<f64> {
         i = i + 1;
     }
     Some(total / (values.len() as f64))
+}
+
+// Population standard deviation: the square root of the population variance.
+// Returns None on the empty vector.
+pub fn std_dev_f64(values: Vec<i64>) -> Option<f64> {
+    match variance_f64(values) {
+        Some(v) => match sqrt_f64(v) {
+            Ok(s) => Some(s),
+            Err(_) => None,
+        },
+        None => None,
+    }
+}
+
+// Non-overlapping chunks of `size` consecutive elements; any trailing remainder
+// shorter than `size` is dropped, matching Rust's `slice::chunks_exact`.
+pub fn chunks_exact(values: Vec<i64>, size: usize) -> Vec<Vec<i64>> {
+    let mut out: Vec<Vec<i64>> = Vec::new();
+    if size == 0 { return out; }
+    let total = values.len() as i64;
+    let width = size as i64;
+    let mut start: i64 = 0;
+    while start + width <= total {
+        let mut chunk: Vec<i64> = Vec::new();
+        let mut offset: i64 = 0;
+        while offset < width {
+            chunk.push(values[(start + offset) as usize]);
+            offset = offset + 1;
+        }
+        out.push(chunk);
+        start = start + width;
+    }
+    out
 }
 
 //==========================================================================
