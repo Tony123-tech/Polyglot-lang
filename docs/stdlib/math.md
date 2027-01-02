@@ -55,5 +55,15 @@ std:math — integer and floating-point helpers.
 - `asin_f64` (fn)
 - `acos_f64` (fn)
 - `atan2_f64` (fn)
+- `sinh_f64` (fn)
+- `cosh_f64` (fn)
+- `tanh_f64` (fn)
+- `asinh_f64` (fn)
+- `acosh_f64` (fn)
+- `atanh_f64` (fn)
+- `exp2_f64` (fn)
+- `expm1_f64` (fn)
+- `remainder_f64` (fn)
+- `ldexp_f64` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.

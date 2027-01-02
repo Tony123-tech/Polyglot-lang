@@ -459,3 +459,76 @@ pub fn atan2_f64(y: f64, x: f64) -> f64 {
     if y < 0.0 { return -1.5707963267948966; }
     0.0
 }
+
+// Hyperbolic sine of `x`: `(exp(x) - exp(-x)) / 2`.
+pub fn sinh_f64(x: f64) -> f64 {
+    let ex = exp_f64(x);
+    let en = exp_f64(-x);
+    (ex - en) / 2.0
+}
+
+// Hyperbolic cosine of `x`: `(exp(x) + exp(-x)) / 2`.
+pub fn cosh_f64(x: f64) -> f64 {
+    let ex = exp_f64(x);
+    let en = exp_f64(-x);
+    (ex + en) / 2.0
+}
+
+// Hyperbolic tangent of `x`: `sinh(x) / cosh(x)`.
+pub fn tanh_f64(x: f64) -> f64 {
+    sinh_f64(x) / cosh_f64(x)
+}
+
+// Inverse hyperbolic sine of `x`: `ln(x + sqrt(x*x + 1))`.
+pub fn asinh_f64(x: f64) -> f64 {
+    let v = x * x + 1.0;
+    let s = match sqrt_f64(v) { Ok(q) => q, Err(_) => 0.0 };
+    ln_f64(x + s)
+}
+
+// Inverse hyperbolic cosine of `x`; `x` must be at least 1.
+pub fn acosh_f64(x: f64) -> f64 {
+    let v = x * x - 1.0;
+    let s = match sqrt_f64(v) { Ok(q) => q, Err(_) => 0.0 };
+    ln_f64(x + s)
+}
+
+// Inverse hyperbolic tangent of `x`; `|x|` must be below 1.
+pub fn atanh_f64(x: f64) -> f64 {
+    let num = 1.0 + x;
+    let den = 1.0 - x;
+    0.5 * ln_f64(num / den)
+}
+
+// 2 raised to the power of `x`: `exp(x * ln2)`.
+pub fn exp2_f64(x: f64) -> f64 {
+    exp_f64(x * 0.6931471805599453)
+}
+
+// `exp(x) - 1`, matching Python `math.expm1`; more accurate than `exp(x) - 1`
+// near zero.
+pub fn expm1_f64(x: f64) -> f64 {
+    exp_f64(x) - 1.0
+}
+
+// IEEE remainder of `a` divided by `b`: `a - b * round(a/b)`, with halves
+// rounded to the even integer, matching Python `math.remainder`.
+pub fn remainder_f64(a: f64, b: f64) -> f64 {
+    let q = a / b;
+    let down = floor_f64(q);
+    let up = down + 1.0;
+    let near = if abs_f64(q - down) <= abs_f64(up - q) { down } else { up };
+    let m = if abs_f64(q - down) == 0.5 {
+        if (down as i64) % 2 == 0 { down } else { up }
+    } else { near };
+    a - b * m
+}
+
+// `x` multiplied by 2 to the integer power `n`, matching `math.ldexp`.
+pub fn ldexp_f64(x: f64, n: i64) -> f64 {
+    let mut v = x;
+    let mut k = n;
+    while k > 0 { v = v * 2.0; k = k - 1; }
+    while k < 0 { v = v / 2.0; k = k + 1; }
+    v
+}
