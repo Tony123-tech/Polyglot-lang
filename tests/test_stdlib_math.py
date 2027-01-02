@@ -151,3 +151,82 @@ def test_fmod_f64_matches_model(tmp_path) -> None:
     f = ns["fmod_f64"]
     for a, b in [(7.0, 3.0), (-7.0, 3.0), (7.0, -3.0), (0.0, 5.0), (-7.5, 2.5)]:
         assert f(a, b) == pytest.approx(math.fmod(a, b))
+
+
+def test_ln_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["ln_f64"]
+    for value in [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 7.5, 10.0, 100.0]:
+        assert f(value) == pytest.approx(math.log(value), rel=1e-12, abs=1e-12)
+
+
+def test_log2_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["log2_f64"]
+    for value in [0.25, 1.0, 2.0, 4.0, 8.0, 10.0, 100.0]:
+        assert f(value) == pytest.approx(math.log2(value), rel=1e-12, abs=1e-12)
+
+
+def test_log10_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["log10_f64"]
+    for value in [0.1, 1.0, 2.0, 10.0, 100.0, 7.5]:
+        assert f(value) == pytest.approx(math.log10(value), rel=1e-12, abs=1e-12)
+
+
+def test_sin_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["sin_f64"]
+    for value in [0.0, 0.7, -1.3, 1.5, 2.5, 3.14, -0.9]:
+        assert f(value) == pytest.approx(math.sin(value), rel=1e-5, abs=1e-6)
+
+
+def test_cos_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["cos_f64"]
+    for value in [0.0, 0.7, -1.3, 1.5, 2.5, 3.14, -0.9]:
+        assert f(value) == pytest.approx(math.cos(value), rel=1e-5, abs=1e-6)
+
+
+def test_tan_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["tan_f64"]
+    for value in [-1.2, -0.9, -0.3, 0.3, 0.7, 1.2]:
+        assert f(value) == pytest.approx(math.tan(value), rel=1e-5, abs=1e-6)
+
+
+def test_atan_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["atan_f64"]
+    for value in [-10.0, -3.0, -0.8, -0.5, 0.0, 0.5, 0.8, 2.0, 7.0, 10.0]:
+        assert f(value) == pytest.approx(math.atan(value), rel=1e-5, abs=1e-6)
+
+
+def test_asin_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["asin_f64"]
+    for value in [-0.99, -0.7, 0.0, 0.3, 0.7, 0.99]:
+        assert f(value) == pytest.approx(math.asin(value), rel=1e-5, abs=1e-6)
+
+
+def test_acos_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["acos_f64"]
+    for value in [-0.99, -0.7, 0.0, 0.3, 0.7, 0.99]:
+        assert f(value) == pytest.approx(math.acos(value), rel=1e-5, abs=1e-6)
+
+
+def test_atan2_f64_matches_model(tmp_path) -> None:
+    ns = _module_namespace(tmp_path, "std:math")
+    f = ns["atan2_f64"]
+    for y, x in [
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (1.0, -1.0),
+        (-1.0, -1.0),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (3.0, -2.0),
+    ]:
+        assert f(y, x) == pytest.approx(math.atan2(y, x), rel=1e-5, abs=1e-6)
