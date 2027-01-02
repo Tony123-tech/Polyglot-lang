@@ -11,5 +11,7 @@ that includes this module is asking for python, c99 and zig.
 - `fold` (fn)
 - `map` (fn)
 - `filter` (fn)
+- `any` (fn)
+- `all` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.

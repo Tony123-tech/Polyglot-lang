@@ -31,3 +31,27 @@ pub fn filter(values: Iterator<i64>, p: fn(i64) -> bool) -> Iterator<i64> {
         }
     }
 }
+
+// True if at least one value satisfies `p`; stops at the first match. Empty
+// iterator returns false.
+pub fn any(values: Iterator<i64>, p: fn(i64) -> bool) -> bool {
+    for value in values {
+        if p(value) {
+            return true;
+        }
+    }
+    false
+}
+
+// True if every value satisfies `p`; stops at the first mismatch. Empty
+// iterator returns true.
+pub fn all(values: Iterator<i64>, p: fn(i64) -> bool) -> bool {
+    for value in values {
+        if p(value) {
+            // keep checking
+        } else {
+            return false;
+        }
+    }
+    true
+}
