@@ -34,6 +34,7 @@ std:str_utils — string helpers built on the methods both backends support.
 - `is_ascii_text` (fn)
 - `is_digit_text` (fn)
 - `is_alpha_text` (fn)
+- `is_alnum_text` (fn)
 - `find_char_index` (fn)
 - `rfind_char_index` (fn)
 - `truncate_chars` (fn)
