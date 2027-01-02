@@ -342,6 +342,17 @@ pub fn dict_from_pairs<K, V>(pairs: Vec<(K, V)>) -> HashMap<K, V> {
     out
 }
 
+// Return the stored value for `key`, inserting `default` first when the key is
+// absent. Mirrors Python `dict.setdefault`: a repeated call observes the value
+// already kept in the map, never a second default.
+pub fn setdefault<K, V>(map: &mut HashMap<K, V>, key: K, default: V) -> V {
+    if map.contains_key(&key) {
+        return map.get(&key).unwrap()
+    }
+    map.insert(key, default.clone());
+    return default
+}
+
 // An insertion-ordered map from i64 keys to i64 values. Storing keys and
 // values in two vectors keeps the same code valid on every backend.
 //

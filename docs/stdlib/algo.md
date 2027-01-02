@@ -51,6 +51,7 @@ bubble_sort — stable O(n²) sort, outer bound n-1
 - `unique` (fn)
 - `count_occurrences` (fn)
 - `chunk_sum` (fn)
+- `windows` (fn)
 - `running_max` (fn)
 - `all_equal` (fn)
 - `rotate_left` (fn)

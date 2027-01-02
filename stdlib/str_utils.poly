@@ -274,6 +274,15 @@ pub fn remove_prefix(text: String, prefix: String) -> String {
     text.replacen(prefix, "".to_string(), 1)
 }
 
+// Remove a trailing `suffix`; the text is returned unchanged when it does not
+// end with it. Counting is by Unicode scalar, matching `char_slice`.
+pub fn remove_suffix(text: String, suffix: String) -> String {
+    if !text.ends_with(suffix.clone()) { return text; }
+    let total = text.chars().len() as i64;
+    let drop = suffix.chars().len() as i64;
+    char_slice(text, 0, total - drop)
+}
+
 pub fn starts_with_any(text: String, prefixes: Vec<String>) -> bool {
     let mut i = 0;
     while i < prefixes.len() {

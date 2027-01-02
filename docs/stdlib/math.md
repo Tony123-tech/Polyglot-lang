@@ -30,5 +30,6 @@ std:math — integer and floating-point helpers.
 - `div_floor` (fn)
 - `mod_floor` (fn)
 - `isqrt` (fn)
+- `isclose_f64` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.

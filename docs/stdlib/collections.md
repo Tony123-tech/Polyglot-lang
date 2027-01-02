@@ -25,6 +25,7 @@ the parser normalises those two to the builtin `HashSet`/`HashMap`.
 - `SetI64` (struct)
 - `Counter` (struct)
 - `dict_from_pairs` (fn)
+- `setdefault` (fn)
 - `MapI64` (struct)
 - `map_from_pairs` (fn)
 - `counter_from_names` (fn)

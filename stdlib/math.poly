@@ -229,3 +229,13 @@ pub fn isqrt(n: i64) -> Option<i64> {
     }
     Some(guess)
 }
+
+// Floating-point proximity, mirroring `math.isclose` from Python.
+// Two values are close when `abs(a - b)` is within `max(rel_tol * max(|a|, |b|), abs_tol)`.
+// `rel_tol` is scaled against the larger magnitude, `abs_tol` is the bare floor.
+pub fn isclose_f64(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
+    let diff = abs_f64(a - b);
+    let scale = max_f64(abs_f64(a), abs_f64(b));
+    let bound = max_f64(rel_tol * scale, abs_tol);
+    diff <= bound
+}

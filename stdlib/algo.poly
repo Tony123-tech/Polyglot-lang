@@ -274,6 +274,32 @@ pub fn chunk_sum(values: Vec<i64>, size: usize) -> Vec<i64> {
 }
 
 //==========================================================================
+// windows — overlapping sliding windows of `size` consecutive elements
+//==========================================================================
+// Each returned window holds `size` elements; the trailing remainder shorter
+// than `size` is dropped, matching Rust's `slice::windows`. An empty input
+// or a size larger than the input yields an empty vector.
+pub fn windows(values: Vec<i64>, size: usize) -> Vec<Vec<i64>> {
+    let mut out: Vec<Vec<i64>> = Vec::new();
+    if size == 0 { return out; }
+    let total = values.len() as i64;
+    let width = size as i64;
+    if total < width { return out; }
+    let mut start: i64 = 0;
+    while start + width <= total {
+        let mut window: Vec<i64> = Vec::new();
+        let mut offset: i64 = 0;
+        while offset < width {
+            window.push(values[(start + offset) as usize]);
+            offset = offset + 1;
+        }
+        out.push(window);
+        start = start + 1;
+    }
+    out
+}
+
+//==========================================================================
 // running_max — prefix maxima: result[i] is largest in values[0..=i]
 //==========================================================================
 pub fn running_max(values: Vec<i64>) -> Vec<i64> {
