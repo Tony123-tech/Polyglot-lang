@@ -343,3 +343,119 @@ pub fn rad2deg_f64(rad: f64) -> f64 {
 pub fn is_nan_f64(x: f64) -> bool {
     x != x
 }
+
+// Fold an angle into the principal range (-pi/2, pi/2) for the Taylor series.
+fn fold_angle(x: f64) -> f64 {
+    let pi2 = 6.283185307179586;
+    let pi = 3.141592653589793;
+    let mut t = x;
+    while t > pi { t = t - pi2; }
+    while t < -pi { t = t + pi2; }
+    let half_pi = 1.5707963267948966;
+    while t > half_pi { t = pi - t; }
+    while t < -half_pi { t = -pi - t; }
+    t
+}
+
+// Natural logarithm of `x`; `x` must be positive. Range-reduced by factoring
+// out powers of two, then the log(1+u) series on `u = (m - 1)/(m + 1)`.
+pub fn ln_f64(x: f64) -> f64 {
+    if x == 1.0 { return 0.0; }
+    let mut m = x;
+    let mut k = 0;
+    while m >= 2.0 { m = m / 2.0; k = k + 1; }
+    while m < 1.0 { m = m * 2.0; k = k - 1; }
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    let mut term = u;
+    let mut s = 0.0;
+    let mut i = 1;
+    while i <= 14 {
+        let odd = (2*i - 1) as f64;
+        s = s + term / odd;
+        term = term * u2;
+        i = i + 1;
+    }
+    k as f64 * 0.6931471805599453 + 2.0 * s
+}
+
+// Base-2 logarithm of `x`; `x` must be positive.
+pub fn log2_f64(x: f64) -> f64 {
+    ln_f64(x) * 1.4426950408889634
+}
+
+// Base-10 logarithm of `x`; `x` must be positive.
+pub fn log10_f64(x: f64) -> f64 {
+    ln_f64(x) * 0.4342944819032518
+}
+
+// Sine of an angle in radians; Taylor polynomial over the folded range.
+pub fn sin_f64(x: f64) -> f64 {
+    let t = fold_angle(x);
+    let u = t * t;
+    let poly = 1.0 - u/6.0 + u*u/120.0 - u*u*u/5040.0 + u*u*u*u/362880.0;
+    t * poly
+}
+
+// Cosine of an angle in radians; `cos(x) = sin(x + pi/2)`.
+pub fn cos_f64(x: f64) -> f64 {
+    sin_f64(x + 1.5707963267948966)
+}
+
+// Tangent of an angle in radians; the value near a pole is unspecified.
+pub fn tan_f64(x: f64) -> f64 {
+    sin_f64(x) / cos_f64(x)
+}
+
+// Arctangent of `x`, in radians, in the range (-pi/2, pi/2).
+pub fn atan_f64(x: f64) -> f64 {
+    let ax = abs_f64(x);
+    if ax > 1.0 {
+        return copysign_f64(1.5707963267948966 - atan_f64(1.0 / ax), x);
+    }
+    let a = 0.5773502691896258;
+    let mut base = 0.0;
+    let mut v = ax;
+    if ax > a {
+        base = 0.5235987755982988;
+        v = (ax - a) / (1.0 + a * ax);
+    }
+    let u2 = v * v;
+    let mut term = v;
+    let mut s = v;
+    let mut i = 1;
+    while i <= 16 {
+        let odd = (2*i + 1) as f64;
+        term = term * u2;
+        if i % 2 == 1 { s = s - term/odd; } else { s = s + term/odd; }
+        i = i + 1;
+    }
+    copysign_f64(base + s, x)
+}
+
+// Arc sine of `x`, in radians; the input is clamped to [-1, 1].
+pub fn asin_f64(x: f64) -> f64 {
+    let c = clamp_f64(x, -1.0, 1.0);
+    if c >= 1.0 { return 1.5707963267948966; }
+    if c <= -1.0 { return -1.5707963267948966; }
+    let one = 1.0 - c*c;
+    let s = match sqrt_f64(one) { Ok(v) => v, Err(_) => 0.0 };
+    atan_f64(c / s)
+}
+
+// Arc cosine of `x`, in radians; the input is clamped to [-1, 1].
+pub fn acos_f64(x: f64) -> f64 {
+    1.5707963267948966 - asin_f64(x)
+}
+
+// Quadrant-aware arctangent of `y / x`, in radians, matching `math.atan2`.
+pub fn atan2_f64(y: f64, x: f64) -> f64 {
+    if x > 0.0 { return atan_f64(y / x); }
+    if x < 0.0 {
+        let add = if y >= 0.0 { 3.141592653589793 } else { -3.141592653589793 };
+        return atan_f64(y / x) + add;
+    }
+    if y > 0.0 { return 1.5707963267948966; }
+    if y < 0.0 { return -1.5707963267948966; }
+    0.0
+}

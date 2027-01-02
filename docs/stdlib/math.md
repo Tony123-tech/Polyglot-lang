@@ -45,5 +45,15 @@ std:math — integer and floating-point helpers.
 - `deg2rad_f64` (fn)
 - `rad2deg_f64` (fn)
 - `is_nan_f64` (fn)
+- `ln_f64` (fn)
+- `log2_f64` (fn)
+- `log10_f64` (fn)
+- `sin_f64` (fn)
+- `cos_f64` (fn)
+- `tan_f64` (fn)
+- `atan_f64` (fn)
+- `asin_f64` (fn)
+- `acos_f64` (fn)
+- `atan2_f64` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.
