@@ -171,6 +171,12 @@ pub fn fract_f64(x: f64) -> f64 {
     x - trunc_f64(x)
 }
 
+// Signed remainder: `a - trunc(a / b) * b`, matching Rust `f64 %` and
+// Python `math.fmod`. The result keeps the sign of `a`.
+pub fn fmod_f64(a: f64, b: f64) -> f64 {
+    a - trunc_f64(a / b) * b
+}
+
 // Magnitude of `magnitude`, with the sign of `sign`, matching Rust
 // `f64::copysign`. A non-negative `sign` yields a non-negative magnitude.
 pub fn copysign_f64(magnitude: f64, sign: f64) -> f64 {
