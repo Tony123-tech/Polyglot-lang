@@ -64,6 +64,7 @@ bubble_sort — stable O(n²) sort, outer bound n-1
 - `drop_values` (fn)
 - `mean_f64` (fn)
 - `median_i64` (fn)
+- `variance_f64` (fn)
 - `count_even` (fn)
 - `sum_squares` (fn)
 - `partition` (fn)

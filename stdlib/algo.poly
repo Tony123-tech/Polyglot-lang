@@ -474,6 +474,21 @@ pub fn median_i64(values: Vec<i64>) -> Option<i64> {
     Some(ordered[(ordered.len() / 2) as usize])
 }
 
+// Population variance of the i64 values; None on the empty vector.
+// Computed as the average of squared deviations from the mean.
+pub fn variance_f64(values: Vec<i64>) -> Option<f64> {
+    if values.is_empty() { return None; }
+    let mean = mean_f64(values.clone()).unwrap();
+    let mut total: f64 = 0.0;
+    let mut i = 0;
+    while i < values.len() {
+        let d = (values[i] as f64) - mean;
+        total = total + d * d;
+        i = i + 1;
+    }
+    Some(total / (values.len() as f64))
+}
+
 //==========================================================================
 // count_even — count even numbers
 //==========================================================================

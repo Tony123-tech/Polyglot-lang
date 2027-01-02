@@ -13,5 +13,7 @@ std:num — small integer helpers that need no host support.
 - `num_abs_diff` (fn)
 - `num_next_power_of_two` (fn)
 - `num_bit_count` (fn)
+- `num_clz` (fn)
+- `num_ctz` (fn)
 
 This page is generated from the `.poly` source; run `polyglot doc --stdlib` to refresh it.

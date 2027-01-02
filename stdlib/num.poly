@@ -60,3 +60,29 @@ pub fn num_bit_count(x: i64) -> i64 {
     }
     count
 }
+
+// Leading zero bits of the non-negative magnitude, on a 64-bit word.
+// num_clz(0) returns the full word width, 64.
+pub fn num_clz(x: i64) -> i64 {
+    let mut n = if x < 0 { -x } else { x };
+    if n == 0 { return 64; }
+    let mut width = 0;
+    while n > 0 {
+        width = width + 1;
+        n = n / 2;
+    }
+    64 - width
+}
+
+// Trailing zero bits of the non-negative magnitude. num_ctz(0) returns the
+// full word width, 64.
+pub fn num_ctz(x: i64) -> i64 {
+    let mut n = if x < 0 { -x } else { x };
+    if n == 0 { return 64; }
+    let mut count = 0;
+    while n % 2 == 0 {
+        count = count + 1;
+        n = n / 2;
+    }
+    count
+}
